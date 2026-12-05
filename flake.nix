@@ -44,6 +44,20 @@
         in {
           default = assistant-tools;
           inherit assistant-tools;
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          # No shell, no writable paths: runs with a read-only root filesystem.
+          container = pkgs.dockerTools.buildLayeredImage {
+            name = "assistant-tools";
+            tag = "local";
+            contents = [ pkgs.cacert ];
+            config = {
+              Entrypoint = [ "${assistant-tools}/bin/assistant-tools" ];
+              User = "10001:10001";
+              Env = [ "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt" ];
+              ExposedPorts = { "8080/tcp" = {}; "9090/tcp" = {}; };
+              Labels."org.opencontainers.image.source" = "https://github.com/nsc99/pa";
+            };
+          };
         });
       checks = forAllSystems (system: { build = self.packages.${system}.default; });
     };

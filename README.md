@@ -58,6 +58,8 @@ so reminders keep working when the AI provider is down.
 nix develop --command go test -race ./...   # starts a throwaway Postgres per test package (initdb, Unix socket)
 nix develop --command go vet ./...
 nix build                                    # binary; runs the tests and vet
+nix build .#container                        # Linux only: image assistant-tools:local, user 10001, no shell
+bash scripts/test-container.sh ./result      # Linux + Docker: smoke test of the image
 ```
 
 `PA_TEST_DATABASE_URL` points the tests at an existing server instead; its user must be allowed to create databases.
