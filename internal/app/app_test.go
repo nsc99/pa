@@ -137,6 +137,7 @@ func TestReminderEndToEnd(t *testing.T) {
 		`(?m)^assistant_schedules_overdue 0$`,
 		`(?m)^assistant_routine_step_failures_total 0$`,
 		`(?m)^assistant_runs_failed_total 0$`,
+		`(?m)^assistant_outbox_failed_total 0$`,
 	} {
 		if !regexp.MustCompile(re).MatchString(metrics) {
 			t.Errorf("metrics missing %s", re)

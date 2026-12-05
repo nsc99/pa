@@ -22,6 +22,7 @@ type Metrics struct {
 	TelegramLastSuccess prometheus.Gauge
 	RoutineStepFailures prometheus.Counter // incremented by the routine runner
 	RunsFailed          prometheus.Counter // incremented by the routine runner
+	OutboxFailed        prometheus.Counter // incremented by the outbox sender
 }
 
 // New registers the contract metrics. assistant_schedules_overdue is computed
@@ -41,9 +42,13 @@ func New(pool *pgxpool.Pool) *Metrics {
 			Name: "assistant_runs_failed_total",
 			Help: "Scheduled runs that failed or were skipped.",
 		}),
+		OutboxFailed: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "assistant_outbox_failed_total",
+			Help: "Outbox messages Telegram rejected for good (400); they are not retried.",
+		}),
 	}
 	m.Registry.MustRegister(
-		m.TelegramLastSuccess, m.RoutineStepFailures, m.RunsFailed,
+		m.TelegramLastSuccess, m.RoutineStepFailures, m.RunsFailed, m.OutboxFailed,
 		&overdue{pool: pool},
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),

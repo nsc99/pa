@@ -32,10 +32,12 @@ create table outbox (
   buttons             jsonb,
   ref                 text,                     -- schedule:12
   telegram_message_id bigint,
-  sent_at             timestamptz
+  sent_at             timestamptz,
+  failed_at           timestamptz,              -- Telegram rejected it for good (400); delivery moved on
+  error               text                      -- Telegram's error for a failed row
 );
 
-create index outbox_pending on outbox (id) where sent_at is null;
+create index outbox_pending on outbox (id) where sent_at is null and failed_at is null;
 
 create table todos (
   id      bigint generated always as identity primary key,

@@ -3,13 +3,16 @@
 // Writers insert a row in the same transaction as the change it reports
 // (Enqueue). The Sender delivers rows in id order and records sent_at after
 // Telegram accepted them. A crash between the two sends the message twice on
-// the next start, which is accepted: better than losing a reminder.
+// the next start, which is accepted: better than losing a reminder. A row
+// Telegram rejects for good (400 Bad Request) gets failed_at and the error,
+// so it cannot block the rows behind it.
 package outbox
 
 import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -49,6 +52,8 @@ type Sender struct {
 	// succeeded while nothing was waiting. A message stuck in the queue
 	// therefore stops these calls even though Telegram answers.
 	OnHealthy func(time.Time)
+	// OnFailed is called for each row Telegram rejected for good.
+	OnFailed func()
 
 	wake        chan struct{}
 	lastHealthy time.Time
@@ -88,7 +93,7 @@ func (s *Sender) Run(ctx context.Context) {
 			return
 		case <-wake:
 			if time.Now().Before(notBefore) {
-				continue
+				continue // backing off after an error
 			}
 		case <-timer.C:
 		}
@@ -106,8 +111,10 @@ func (s *Sender) Run(ctx context.Context) {
 				wait = backoff
 			}
 			slog.Error("outbox delivery failed", "error", err, "retry_in", wait)
+			notBefore = time.Now().Add(wait)
 		default:
 			backoff = 0
+			notBefore = time.Time{}
 			if !pending && time.Since(s.lastHealthy) >= s.HealthEvery {
 				if err := s.Telegram.GetMe(ctx); err != nil {
 					slog.Warn("telegram health check failed", "error", err)
@@ -116,18 +123,18 @@ func (s *Sender) Run(ctx context.Context) {
 				}
 			}
 		}
-		notBefore = time.Now().Add(wait)
 		timer.Reset(wait)
 	}
 }
 
 // Deliver sends pending rows in order until the queue is empty (pending
-// false) or a send fails (pending true, err set).
+// false) or a send fails (pending true, err set). A 400 reply marks the row
+// failed and moves on; 429, 5xx and network errors stop and are retried.
 func (s *Sender) Deliver(ctx context.Context) (pending bool, err error) {
 	for {
 		var id int64
 		var text string
-		err := s.Pool.QueryRow(ctx, `select id, text from outbox where sent_at is null order by id limit 1`).Scan(&id, &text)
+		err := s.Pool.QueryRow(ctx, `select id, text from outbox where sent_at is null and failed_at is null order by id limit 1`).Scan(&id, &text)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
@@ -135,19 +142,35 @@ func (s *Sender) Deliver(ctx context.Context) (pending bool, err error) {
 			return true, err
 		}
 		messageID, err := s.Telegram.SendMessage(ctx, s.ChatID, text)
+		if apiErr := (*telegram.APIError)(nil); errors.As(err, &apiErr) && apiErr.Code == http.StatusBadRequest {
+			if err := s.record(ctx, `update outbox set failed_at = now(), error = $2 where id = $1`, id, apiErr.Error()); err != nil {
+				return true, err
+			}
+			slog.Error("outbox message rejected by Telegram; skipped", "outbox_id", id, "error", apiErr)
+			if s.OnFailed != nil {
+				s.OnFailed()
+			}
+			continue
+		}
 		if err != nil {
 			return true, err
 		}
 		// Record even if shutdown started meanwhile: the message is out.
-		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_, err = s.Pool.Exec(recordCtx, `update outbox set sent_at = now(), telegram_message_id = $2 where id = $1`, id, messageID)
-		cancel()
+		err = s.record(ctx, `update outbox set sent_at = now(), telegram_message_id = $2 where id = $1`, id, messageID)
 		if err != nil {
 			return true, err
 		}
 		slog.Info("outbox message delivered", "outbox_id", id)
 		s.healthy()
 	}
+}
+
+// record writes a delivery result, even if shutdown started meanwhile.
+func (s *Sender) record(ctx context.Context, sql string, args ...any) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, err := s.Pool.Exec(ctx, sql, args...)
+	return err
 }
 
 func (s *Sender) healthy() {

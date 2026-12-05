@@ -37,8 +37,13 @@ so reminders keep working when the AI provider is down.
   transaction. Messages read `⏰ <title> (#<id>)`; nags `⏰ Still open: <title> (#<id>)`. A reminder that fires more
   than 2 min late (downtime) says `late: was due …`; a repeating one fires once and resumes at its next future
   occurrence.
+- `reminder_done` only acknowledges: it stops nagging and finishes a one-off; a repeating reminder keeps its schedule.
+  Skipping one occurrence is `reminder_update {skip_next: true}`, stopping for good `{cancel: true}`.
 - The outbox sender delivers in id order to `TELEGRAM_USER_ID` as plain text. A crash between Telegram's reply and the
-  `sent_at` update repeats the message once (accepted). A failing message blocks the queue and is retried with backoff.
+  `sent_at` update repeats the message once (accepted). A message Telegram rejects
+  with 400 (e.g. too long) is marked `failed_at` with its `error`, counted in `assistant_outbox_failed_total` and
+  skipped; 429, 5xx and network errors block the queue and are retried with backoff. Texts are truncated to 4096
+  UTF-16 units.
 - `assistant_telegram_last_success_timestamp_seconds` moves when a message was delivered, or when `getMe` succeeded
   (about once a minute) while nothing was waiting; a stuck queue therefore lets it go stale.
 - `assistant_schedules_overdue` is computed from the database on every scrape, so a stuck scheduler shows up.
