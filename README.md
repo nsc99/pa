@@ -56,14 +56,17 @@ so reminders keep working when the AI provider is down.
   `on_error` is `continue` or `stop`. At most 20 steps, no loops, no variables.
 - `routine_draft` checks every tool against HA's current tool list and JSON schema and resolves each condition to one
   entity through `homeassistant__GetLiveContext`. Each step's `args` are at most 500 bytes of JSON, and a draft whose
-  preview exceeds 3800 UTF-16 units is rejected, so Telegram never truncates it.
+  preview exceeds 3800 UTF-16 units is rejected, so Telegram never truncates it. A HA tool whose input schema
+  assistant-tools cannot resolve fails only the steps that use it.
 - Two Telegram messages go out through the outbox in one transaction: the preview, ending in
   `To approve, write: approve <id> <code from the next message>`, and a separate message with the 4-letter code
   ("type it, do not reply to this message"). The model gets only the draft number. `routine_approve` needs that code;
   5 wrong codes discard the draft.
+- A draft expires 24 h after `drafted_at`: approval is refused and the draft discarded, and the scheduler discards
+  expired drafts on every tick. At most 3 drafts wait at a time; a further `routine_draft` is refused and names them.
 - Remaining risk: nanobot puts the text of a replied-to bot message into the model input. A reply to the preview
-  carries no code, but a reply to the code message hands the code to the model, which could then approve on its own.
-  Type the code; never use Reply on the code message.
+  carries no code, but a reply to the code message hands the code to the model, which could then approve on its own,
+  within the 24 h before the draft expires. Type the code; never use Reply on the code message.
 - A draft with `replaces` deactivates the old version when it is approved. If the old version is no longer active
   (already replaced or cancelled), approval is refused and the draft is discarded.
 - `routine_cancel` stops future runs and ends a run in progress (`outcome` `cancelled`): the runner stops at its next
@@ -72,6 +75,8 @@ so reminders keep working when the AI provider is down.
   occurrence more than 30 min late is skipped with a message. Runs execute in the background. Each step is written to
   `step_results` before (`started`) and after its effect. HA calls are not cancelled on shutdown (20 s timeout), so
   their result is recorded.
+- A routine whose stored time zone or rule no longer decodes runs its due occurrence, is deactivated, and the user
+  gets a message that it will not run again. `routine_list` shows the invalid zone or rule.
 - After a restart: an HA call recorded as `started` without a result is not repeated; the run stops with a message.
   A wait resumes until its stored end. A run that cannot continue within 30 min is stopped with a message.
 - A failed step sends the step and the error; `assistant_routine_step_failures_total` counts it.
@@ -111,7 +116,7 @@ The sender picks them up on its next poll (within 5 s), in id order.
 | `schedules.rrule` | null for a one-off, else `DTSTART;TZID=<zone>:<local>\nRRULE:<body>` |
 | `schedules.nag_every`, `nag_at` | reminder: repeat interval until done, and the next repeat (cleared by done) |
 | `routine_runs.step_results` | one entry per step, written before the next step starts |
-| `schedules.approval_code`, `approval_attempts` | routine draft: code sent only to Telegram, and wrong tries so far (0002) |
+| `schedules.approval_code`, `approval_attempts`, `drafted_at` | routine draft: code sent only to Telegram, wrong tries so far, and when it was drafted (expires after 24 h) (0002) |
 | `routine_runs.due_at`, `finished_at`, `outcome` | the occurrence a run is for; null `finished_at` while in progress; `ok`, `errors`, `failed`, `interrupted`, `skipped`, `cancelled` (0002) |
 | `outbox.ref` | what a message is about, e.g. `schedule:12` |
 | `outbox.failed_at`, `error` | Telegram rejected the row for good (400); delivery moved on |

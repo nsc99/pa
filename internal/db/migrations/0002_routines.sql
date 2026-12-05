@@ -1,6 +1,7 @@
 alter table schedules
   add column approval_code     text,
-  add column approval_attempts int not null default 0;
+  add column approval_attempts int not null default 0,
+  add column drafted_at        timestamptz;
 
 alter table routine_runs
   add column due_at      timestamptz,

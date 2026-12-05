@@ -13,6 +13,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -24,6 +25,8 @@ import (
 const (
 	MaxApprovalAttempts = 5
 	MaxPreview          = 3800
+	MaxOpenDrafts       = 3
+	DraftTTL            = 24 * time.Hour
 	maxTitle            = 200
 	codeLetters         = "ABCDEFGHJKLMNPQRSTUVWXYZ"
 )
@@ -58,14 +61,15 @@ type routine struct {
 	Code       *string
 	Attempts   int
 	Active     bool
+	DraftedAt  *time.Time
 }
 
-const columns = `id, title, steps, replaces, approved_at, next_at, rrule, tz, approval_code, approval_attempts, active`
+const columns = `id, title, steps, replaces, approved_at, next_at, rrule, tz, approval_code, approval_attempts, active, drafted_at`
 
 func scan(row pgx.Row) (routine, error) {
 	var r routine
 	var steps []byte
-	err := row.Scan(&r.ID, &r.Title, &steps, &r.Replaces, &r.ApprovedAt, &r.NextAt, &r.RRule, &r.TZ, &r.Code, &r.Attempts, &r.Active)
+	err := row.Scan(&r.ID, &r.Title, &steps, &r.Replaces, &r.ApprovedAt, &r.NextAt, &r.RRule, &r.TZ, &r.Code, &r.Attempts, &r.Active, &r.DraftedAt)
 	if err == nil {
 		if jsonErr := json.Unmarshal(steps, &r.Plan); jsonErr != nil {
 			err = fmt.Errorf("routine #%d: stored steps: %w", r.ID, jsonErr)
@@ -74,12 +78,23 @@ func scan(row pgx.Row) (routine, error) {
 	return r, err
 }
 
-func (r routine) location() *time.Location {
+func (r routine) location() (*time.Location, error) {
 	loc, err := time.LoadLocation(r.TZ)
 	if err != nil {
-		return time.UTC
+		return nil, fmt.Errorf("routine #%d has an invalid stored time zone %q", r.ID, r.TZ)
 	}
-	return loc
+	return loc, nil
+}
+
+func (s *Service) displayLocation(r routine) (*time.Location, string) {
+	loc, err := r.location()
+	if err != nil {
+		return s.DefaultLoc, fmt.Sprintf(" (invalid stored time zone %q, shown in %s)", r.TZ, s.DefaultLoc)
+	}
+	if loc.String() != s.DefaultLoc.String() {
+		return loc, " (" + loc.String() + ")"
+	}
+	return loc, ""
 }
 
 func (r routine) rule() (*recur.Rule, error) {
@@ -162,9 +177,31 @@ func (s *Service) Draft(ctx context.Context, in DraftInput) (string, error) {
 	var r routine
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		var err error
-		r, err = scan(tx.QueryRow(ctx, `insert into schedules (kind, title, steps, replaces, next_at, rrule, tz, approval_code)
-			values ('routine', $1, $2, $3, $4, $5, $6, $7) returning `+columns,
-			title, steps, replaces, next, stored, loc.String(), code))
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('routine_drafts'))`); err != nil {
+			return err
+		}
+		if err := expireDrafts(ctx, tx, now); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `select id from schedules where kind = 'routine' and active and approved_at is null order by id`)
+		if err != nil {
+			return err
+		}
+		open, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		if len(open) >= MaxOpenDrafts {
+			ids := make([]string, len(open))
+			for i, id := range open {
+				ids[i] = fmt.Sprintf("#%d", id)
+			}
+			return fmt.Errorf("there are already %d routine drafts waiting for approval (%s); ask the user to approve one or discard one with routine_cancel first",
+				len(open), strings.Join(ids, ", "))
+		}
+		r, err = scan(tx.QueryRow(ctx, `insert into schedules (kind, title, steps, replaces, next_at, rrule, tz, approval_code, drafted_at)
+			values ('routine', $1, $2, $3, $4, $5, $6, $7, $8) returning `+columns,
+			title, steps, replaces, next, stored, loc.String(), code, now))
 		if err != nil {
 			return err
 		}
@@ -184,8 +221,19 @@ func (s *Service) Draft(ctx context.Context, in DraftInput) (string, error) {
 	}
 	s.notify()
 	return fmt.Sprintf("Draft #%d %q was sent to the user on Telegram with an approval code. It runs only after approval: "+
-		"when the user tells you the code, call routine_approve with id %d and that code. You do not know the code; never guess it.",
-		r.ID, r.Title, r.ID), nil
+		"when the user tells you the code, call routine_approve with id %d and that code. You do not know the code; never guess it. "+
+		"The code expires in %s.",
+		r.ID, r.Title, r.ID, formatDuration(DraftTTL)), nil
+}
+
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func expireDrafts(ctx context.Context, db execer, now time.Time) error {
+	_, err := db.Exec(ctx, `update schedules set active = false, approval_code = null, next_at = null
+		where kind = 'routine' and active and approved_at is null and drafted_at <= $1`, now.Add(-DraftTTL))
+	return err
 }
 
 func utf16Len(s string) int {
@@ -218,16 +266,15 @@ func (s *Service) preview(r routine, entities map[int]hass.Entity, now time.Time
 }
 
 func (s *Service) when(r routine, now time.Time) string {
-	loc := r.location()
-	zone := ""
-	if loc.String() != s.DefaultLoc.String() {
-		zone = " (" + loc.String() + ")"
-	}
+	loc, zone := s.displayLocation(r)
 	if r.NextAt == nil {
 		return "no further runs"
 	}
 	text := recur.Format(*r.NextAt, loc, now) + zone
-	rule, _ := r.rule()
+	rule, err := r.rule()
+	if err != nil {
+		text += ", stored repeat rule is invalid, so it will not repeat"
+	}
 	if rule != nil {
 		text += ", repeats " + rule.Body
 		var then []string
@@ -291,6 +338,10 @@ func (s *Service) Approve(ctx context.Context, in ApproveInput) (string, error) 
 			return fmt.Errorf("routine #%d is already approved", r.ID)
 		case !r.Active || r.Code == nil:
 			return fmt.Errorf("routine draft #%d was discarded; draft it again", r.ID)
+		case r.DraftedAt == nil || now.Sub(*r.DraftedAt) >= DraftTTL:
+			refusal = fmt.Errorf("routine draft #%d expired %s after it was drafted and is discarded; draft it again", r.ID, formatDuration(DraftTTL))
+			_, err := tx.Exec(ctx, `update schedules set approval_code = null, active = false, next_at = null where id = $1`, r.ID)
+			return err
 		}
 		if !strings.EqualFold(strings.TrimSpace(in.Code), *r.Code) {
 			r.Attempts++
@@ -395,8 +446,8 @@ func (s *Service) Cancel(ctx context.Context, id int64) (string, error) {
 func (s *Service) List(ctx context.Context) (string, error) {
 	now := s.Now()
 	rows, err := s.Pool.Query(ctx, `select `+columns+` from schedules
-		where kind = 'routine' and active
-		order by approved_at is null, next_at nulls last, id`)
+		where kind = 'routine' and active and (approved_at is not null or drafted_at > $1)
+		order by approved_at is null, next_at nulls last, id`, now.Add(-DraftTTL))
 	if err != nil {
 		return "", err
 	}
@@ -411,7 +462,8 @@ func (s *Service) List(ctx context.Context) (string, error) {
 	}
 	for _, r := range list {
 		b.WriteString(s.describe(r, now))
-		if last, ok, err := s.lastRun(ctx, r.ID, r.location(), now); err != nil {
+		loc, _ := s.displayLocation(r)
+		if last, ok, err := s.lastRun(ctx, r.ID, loc, now); err != nil {
 			return "", err
 		} else if ok {
 			b.WriteString("\n  last run: " + last)
@@ -441,8 +493,9 @@ func (s *Service) lastRun(ctx context.Context, id int64, loc *time.Location, now
 func (s *Service) describe(r routine, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Routine #%d %q", r.ID, r.Title)
-	if r.ApprovedAt == nil {
-		b.WriteString(" (draft, waiting for the approval code)")
+	if r.ApprovedAt == nil && r.DraftedAt != nil {
+		loc, _ := s.displayLocation(r)
+		fmt.Fprintf(&b, " (draft, waiting for the approval code until %s)", recur.Format(r.DraftedAt.Add(DraftTTL), loc, now))
 	}
 	if r.Replaces != nil {
 		fmt.Fprintf(&b, " (replaces #%d)", *r.Replaces)

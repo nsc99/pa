@@ -74,9 +74,13 @@ type Tool struct {
 	Name        string
 	Description string
 	schema      *jsonschema.Resolved
+	schemaErr   error
 }
 
 func (t *Tool) Validate(args map[string]any) error {
+	if t.schemaErr != nil {
+		return fmt.Errorf("Home Assistant tool %s cannot be used in a routine: %w", t.Name, t.schemaErr)
+	}
 	if args == nil {
 		args = map[string]any{}
 	}
@@ -106,21 +110,27 @@ func (c *Client) Tools(ctx context.Context) (map[string]*Tool, error) {
 		if err != nil {
 			return nil, fmt.Errorf("home assistant tools/list: %w", unwrap(err))
 		}
-		raw, err := json.Marshal(t.InputSchema)
-		if err != nil {
-			return nil, err
-		}
-		var schema jsonschema.Schema
-		if err := json.Unmarshal(raw, &schema); err != nil {
-			return nil, fmt.Errorf("home assistant tool %s: unreadable input schema: %w", t.Name, err)
-		}
-		resolved, err := schema.Resolve(nil)
-		if err != nil {
-			return nil, fmt.Errorf("home assistant tool %s: unusable input schema: %w", t.Name, err)
-		}
-		tools[t.Name] = &Tool{Name: t.Name, Description: t.Description, schema: resolved}
+		tool := &Tool{Name: t.Name, Description: t.Description}
+		tool.schema, tool.schemaErr = resolve(t.InputSchema)
+		tools[t.Name] = tool
 	}
 	return tools, nil
+}
+
+func resolve(input any) (*jsonschema.Resolved, error) {
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return nil, fmt.Errorf("unreadable input schema: %w", err)
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		return nil, fmt.Errorf("unreadable input schema: %w", err)
+	}
+	resolved, err := schema.Resolve(nil)
+	if err != nil {
+		return nil, fmt.Errorf("unusable input schema: %w", err)
+	}
+	return resolved, nil
 }
 
 type Result struct {

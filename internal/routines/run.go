@@ -36,16 +36,19 @@ type entry struct {
 }
 
 func (s *Service) FireDue(ctx context.Context, now time.Time) error {
+	if err := expireDrafts(ctx, s.Pool, now); err != nil {
+		return err
+	}
 	queued := false
 	for range maxStartPerTick {
-		found, skipped, err := s.startOne(ctx, now)
+		found, sent, err := s.startOne(ctx, now)
 		if err != nil {
 			return err
 		}
 		if !found {
 			break
 		}
-		queued = queued || skipped
+		queued = queued || sent
 	}
 	if queued {
 		s.notify()
@@ -64,7 +67,8 @@ func (s *Service) FireDue(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-func (s *Service) startOne(ctx context.Context, now time.Time) (found, skipped bool, err error) {
+func (s *Service) startOne(ctx context.Context, now time.Time) (found, queued bool, err error) {
+	skipped := false
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		r, err := scan(tx.QueryRow(ctx, `select `+columns+` from schedules
 			where kind = 'routine' and active and approved_at is not null and next_at <= $1
@@ -77,22 +81,35 @@ func (s *Service) startOne(ctx context.Context, now time.Time) (found, skipped b
 		}
 		found = true
 		due := *r.NextAt
+		ref := fmt.Sprintf("schedule:%d", r.ID)
+		loc, broken := r.location()
 		var next *time.Time
-		if rule, err := r.rule(); err != nil {
-			slog.Error("routine has an invalid stored rule; running it as a one-off", "schedule_id", r.ID, "error", err)
-		} else if rule != nil {
-			if t := rule.Next(now, false); !t.IsZero() {
-				next = &t
+		if broken == nil {
+			var rule *recur.Rule
+			if rule, broken = r.rule(); rule != nil {
+				if t := rule.Next(now, false); !t.IsZero() {
+					next = &t
+				}
 			}
+		}
+		if broken != nil {
+			loc = s.DefaultLoc
+			slog.Error("routine cannot repeat; this occurrence is its last", "schedule_id", r.ID, "error", broken)
+			text := fmt.Sprintf("⚠️ Routine #%d %q will not run again: its stored schedule is invalid (%v). "+
+				"The run due %s is its last; draft it again to keep it.", r.ID, r.Title, broken, recur.Format(due, loc, now))
+			if _, err := outbox.Enqueue(ctx, tx, text, ref); err != nil {
+				return err
+			}
+			queued = true
 		}
 		if _, err := tx.Exec(ctx, `update schedules set next_at = $2, active = $3 where id = $1`, r.ID, next, next != nil); err != nil {
 			return err
 		}
 		if now.Sub(due) > SkipAfter {
-			skipped = true
+			skipped, queued = true, true
 			text := fmt.Sprintf("⏭ Routine #%d %q skipped: it was due %s and assistant-tools could not run it within %s.",
-				r.ID, r.Title, recur.Format(due, r.location(), now), formatDuration(SkipAfter))
-			if _, err := outbox.Enqueue(ctx, tx, text, fmt.Sprintf("schedule:%d", r.ID)); err != nil {
+				r.ID, r.Title, recur.Format(due, loc, now), formatDuration(SkipAfter))
+			if _, err := outbox.Enqueue(ctx, tx, text, ref); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, `insert into routine_runs (schedule_id, due_at, started_at, finished_at, outcome)
@@ -105,7 +122,7 @@ func (s *Service) startOne(ctx context.Context, now time.Time) (found, skipped b
 	if err == nil && skipped {
 		inc(s.RunsFailed)
 	}
-	return found, skipped, err
+	return found, queued, err
 }
 
 func (s *Service) launch(ctx context.Context, id int64) {

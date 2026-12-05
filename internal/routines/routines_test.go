@@ -36,6 +36,7 @@ type fakeHA struct {
 	states  map[string]string
 	fail    map[string]string
 	authBad int
+	broken  bool
 }
 
 func (f *fakeHA) record(tool string, args map[string]any) {
@@ -104,6 +105,10 @@ func (f *fakeHA) start(t *testing.T) *httptest.Server {
 		"name":{"type":"string"},"area":{"type":"string"},"brightness":{"type":"integer","minimum":0,"maximum":100}},"required":["brightness"]}`)}, f.intent("light__HassLightSet"))
 	server.AddTool(&mcp.Tool{Name: hass.LiveContextTool, InputSchema: json.RawMessage(`{"type":"object","properties":{
 		"name":{"type":"string"},"area":{"type":"string"},"domain":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]}}}`)}, f.liveContext)
+	if f.broken {
+		server.AddTool(&mcp.Tool{Name: "script__Broken", InputSchema: json.RawMessage(`{"type":"object","properties":{
+			"x":{"$ref":"#/$defs/missing"}}}`)}, f.intent("script__Broken"))
+	}
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
@@ -641,5 +646,122 @@ func TestApproveRefusesReplacingAReplacedRoutine(t *testing.T) {
 	_ = e.pool.QueryRow(ctx, `select count(*) from schedules where active`).Scan(&active)
 	if active != 1 {
 		t.Fatalf("%d active routines, want only #2", active)
+	}
+}
+
+func TestDraftsExpireAndAreCapped(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	in := DraftInput{Title: "Evening", At: "2026-12-09T22:30", OnError: "stop", Steps: []Step{{Message: "hi"}}}
+	for range MaxOpenDrafts {
+		if _, err := e.svc.Draft(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	codes := map[int64]string{}
+	for _, text := range e.outbox(t) {
+		if m := codeRE.FindStringSubmatch(text); m != nil {
+			var id int64
+			_ = json.Unmarshal([]byte(m[1]), &id)
+			codes[id] = m[2]
+		}
+	}
+	sent := len(e.outbox(t))
+	if _, err := e.svc.Draft(ctx, in); err == nil || !strings.Contains(err.Error(), "already 3 routine drafts waiting for approval (#1, #2, #3)") {
+		t.Fatalf("fourth draft: %v", err)
+	}
+	if len(e.outbox(t)) != sent {
+		t.Fatal("refused draft sent messages")
+	}
+	if _, err := e.svc.Cancel(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Draft(ctx, in); err != nil {
+		t.Fatalf("draft after discarding one: %v", err)
+	}
+	list, _ := e.svc.List(ctx)
+	if !strings.Contains(list, "waiting for the approval code until Tue 8 Dec, 12:00") {
+		t.Fatalf("list: %s", list)
+	}
+
+	e.clock.Set(e.clock.Now().Add(DraftTTL - time.Minute))
+	if _, err := e.svc.Approve(ctx, ApproveInput{ID: 2, Code: codes[2]}); err != nil {
+		t.Fatalf("approve before expiry: %v", err)
+	}
+	e.clock.Set(e.clock.Now().Add(2 * time.Minute))
+	_, err := e.svc.Approve(ctx, ApproveInput{ID: 1, Code: codes[1]})
+	if err == nil || !strings.Contains(err.Error(), "routine draft #1 expired 24h after it was drafted and is discarded") {
+		t.Fatalf("approve after expiry: %v", err)
+	}
+	if _, err := e.svc.Approve(ctx, ApproveInput{ID: 1, Code: codes[1]}); err == nil || !strings.Contains(err.Error(), "was discarded") {
+		t.Fatalf("approve after discard: %v", err)
+	}
+	if list, _ = e.svc.List(ctx); strings.Contains(list, "#4") || !strings.Contains(list, "Routine #2") {
+		t.Fatalf("list after expiry: %s", list)
+	}
+	e.fire(t, e.clock.Now())
+	var open int
+	_ = e.pool.QueryRow(ctx, `select count(*) from schedules where active and approved_at is null or approval_code is not null`).Scan(&open)
+	if open != 0 {
+		t.Fatalf("%d expired drafts still open after a scheduler tick", open)
+	}
+	for range MaxOpenDrafts {
+		if _, err := e.svc.Draft(ctx, in); err != nil {
+			t.Fatalf("expired drafts still count against the cap: %v", err)
+		}
+	}
+}
+
+func TestUnusableToolSchemaFailsOnlyItsSteps(t *testing.T) {
+	e := newEnv(t)
+	e.ha.broken = true
+	e.svc.HA = &hass.Client{URL: e.ha.start(t).URL, Token: token}
+	ctx := context.Background()
+	in := DraftInput{Title: "Evening", At: "2026-12-07T22:30", OnError: "stop", Steps: []Step{
+		{Tool: "light__HassLightSet", Args: map[string]any{"area": "Kitchen", "brightness": 30}},
+	}}
+	if _, err := e.svc.Draft(ctx, in); err != nil {
+		t.Fatalf("a broken unrelated tool blocked the draft: %v", err)
+	}
+	in.Steps = append(in.Steps, Step{Tool: "script__Broken", Args: map[string]any{"x": 1}})
+	_, err := e.svc.Draft(ctx, in)
+	if err == nil || !strings.Contains(err.Error(), "step 2: Home Assistant tool script__Broken cannot be used in a routine: unusable input schema") ||
+		strings.Contains(err.Error(), "step 1") {
+		t.Fatalf("draft using the broken tool: %v", err)
+	}
+}
+
+func TestInvalidStoredScheduleIsReported(t *testing.T) {
+	for _, tc := range []struct {
+		name, column, value, want string
+	}{
+		{"rule", "rrule", "garbage", `its stored schedule is invalid (stored rule "garbage"`},
+		{"zone", "tz", "Mars/Olympus", `its stored schedule is invalid (routine #1 has an invalid stored time zone "Mars/Olympus")`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			ctx := context.Background()
+			id := e.draftApproved(t, DraftInput{RRule: "FREQ=DAILY", OnError: "stop", Steps: []Step{{Tool: "intent__HassTurnOff", Args: map[string]any{"name": "x"}}}})
+			if _, err := e.pool.Exec(ctx, `update schedules set `+tc.column+` = $2 where id = $1`, id, tc.value); err != nil {
+				t.Fatal(err)
+			}
+			list, _ := e.svc.List(ctx)
+			if tc.column == "tz" && !strings.Contains(list, `invalid stored time zone "Mars/Olympus", shown in Europe/Berlin`) ||
+				tc.column == "rrule" && !strings.Contains(list, "stored repeat rule is invalid") {
+				t.Fatalf("list hides the invalid schedule: %s", list)
+			}
+			sent := len(e.outbox(t))
+			e.fire(t, time.Date(2026, 12, 7, 22, 30, 5, 0, e.loc))
+			texts := e.outbox(t)[sent:]
+			if len(texts) != 1 || !strings.Contains(texts[0], `Routine #1 "Evening" will not run again: `+tc.want) ||
+				!strings.Contains(texts[0], "The run due Mon 7 Dec, 22:30 is its last") {
+				t.Fatalf("messages %q", texts)
+			}
+			var active bool
+			_ = e.pool.QueryRow(ctx, `select active from schedules where id = $1`, id).Scan(&active)
+			if calls := e.ha.toolCalls(); len(calls) != 1 || active {
+				t.Fatalf("calls %v, still active %v", calls, active)
+			}
+		})
 	}
 }

@@ -19,7 +19,7 @@ func (s *Service) AddTools(server *mcp.Server) {
 			"Steps: a Home Assistant tool call (tool + args, exactly as in Home Assistant's tool list and schema), " +
 			"wait, only_if (continue only if an entity's state matches), or message (text to the user). No loops, no variables. " +
 			"The draft is checked against Home Assistant now, then a preview with an approval code goes straight to the user " +
-			"on Telegram; you only get the draft number. To change an approved routine, draft a new version with replaces. " +
+			"on Telegram; you only get the draft number. A draft expires after 24 hours, and at most 3 drafts wait at a time. To change an approved routine, draft a new version with replaces. " +
 			"Needs judgment (e.g. 'if rain is forecast') or a sensor trigger: not a routine.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in DraftInput) (*mcp.CallToolResult, any, error) {
 		return mcpx.Text(s.Draft(ctx, in))
