@@ -28,7 +28,7 @@
               root = ./.;
               fileset = pkgs.lib.fileset.unions [ ./cmd ./internal ./go.mod ./go.sum ];
             };
-            vendorHash = "sha256-R1OIM61TG6wnTWTJtdszpUxyf69tRtlP63btyQNKvaY=";
+            vendorHash = "sha256-efRLpu9nVkDKYUUsxhtmxix4dXCqtVkYrTBriZruf+Q=";
             subPackages = [ "cmd/assistant-tools" ];
             # Static binary: the image contains nothing but it and CA certificates.
             env.CGO_ENABLED = "0";
