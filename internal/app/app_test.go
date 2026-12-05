@@ -78,8 +78,6 @@ func call(t *testing.T, s *mcp.ClientSession, name string, args map[string]any) 
 	return res.Content[0].(*mcp.TextContent).Text, res.IsError
 }
 
-// A reminder created through MCP fires through the scheduler and reaches
-// Telegram via the outbox, without any model involved.
 func TestReminderEndToEnd(t *testing.T) {
 	a, fake, server := testApp(t)
 	ctx := context.Background()
@@ -137,6 +135,7 @@ func TestReminderEndToEnd(t *testing.T) {
 		`(?m)^assistant_schedules_overdue 0$`,
 		`(?m)^assistant_routine_step_failures_total 0$`,
 		`(?m)^assistant_runs_failed_total 0$`,
+		`(?m)^assistant_outbox_failed_total 0$`,
 	} {
 		if !regexp.MustCompile(re).MatchString(metrics) {
 			t.Errorf("metrics missing %s", re)
@@ -150,13 +149,15 @@ func TestOverdueMetricAndHealth(t *testing.T) {
 	if body := get(t, server.URL+"/healthz"); body != "ok\n" {
 		t.Fatalf("healthz %q", body)
 	}
-	// A reminder due 10 minutes ago that the scheduler has not fired.
 	if _, err := a.Pool.Exec(ctx, `insert into schedules (kind, title, next_at) values ('reminder', 'x', now() - interval '10 minutes'),
 		('routine', 'unapproved', now() - interval '1 hour')`); err != nil {
 		t.Fatal(err)
 	}
 	metricsServer := httptest.NewServer(a.MetricsHandler())
 	defer metricsServer.Close()
+	if body := get(t, metricsServer.URL+"/healthz"); body != "ok\n" {
+		t.Fatalf("metrics listener healthz %q", body)
+	}
 	metrics := get(t, metricsServer.URL+"/metrics")
 	if !strings.Contains(metrics, "\nassistant_schedules_overdue 1\n") {
 		t.Fatalf("overdue metric wrong:\n%s", metrics)

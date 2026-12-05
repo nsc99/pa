@@ -8,12 +8,10 @@ import (
 	"github.com/nsc99/pa/internal/mcpx"
 )
 
-// IDInput identifies one reminder.
 type IDInput struct {
 	ID int64 `json:"id" jsonschema:"reminder number, shown as (#id) in messages"`
 }
 
-// AddTools registers reminder_create, reminder_list, reminder_update and reminder_done.
 func (s *Service) AddTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "reminder_create",
@@ -32,15 +30,16 @@ func (s *Service) AddTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "reminder_update",
 		Description: "Change a reminder by number: text, time (at), repeat rule, nag interval; snooze it ('in an hour') " +
-			"with snooze_until; or cancel it for good. Omitted fields stay unchanged.",
+			"with snooze_until; skip only its next occurrence with skip_next; or cancel it for good. Omitted fields stay unchanged.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in UpdateInput) (*mcp.CallToolResult, any, error) {
 		return mcpx.Text(s.Update(ctx, in))
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "reminder_done",
 		Description: "Mark a reminder as done when the user says so (e.g. replies 'done' to '⏰ ... (#12)'). " +
-			"Stops nagging; a one-off is finished; a repeating reminder keeps its schedule, and if it was not nagging, " +
-			"its next occurrence is skipped. To stop a repeating reminder for good use reminder_update with cancel.",
+			"Only acknowledges: stops nagging; a one-off is finished; a repeating reminder keeps its schedule unchanged " +
+			"(its next occurrence still fires). To skip the next occurrence use reminder_update with skip_next; " +
+			"to stop it for good use reminder_update with cancel.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in IDInput) (*mcp.CallToolResult, any, error) {
 		return mcpx.Text(s.Done(ctx, in.ID))
 	})

@@ -24,7 +24,6 @@ func TestDailyRuleKeepsLocalTimeAcrossDST(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Berlin switches to summer time on Sun 28 Mar 2027.
 	got := rule.Next(start, true)
 	for i := 0; i < 5; i++ {
 		if local := got.In(loc); local.Hour() != 8 || local.Minute() != 0 {
