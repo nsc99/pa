@@ -310,6 +310,11 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (string, error) {
 					return err
 				}
 				r.NagAt = nil // a moved reminder no longer nags about the old time
+			case strings.TrimSpace(body) == "" && r.NextAt != nil:
+				// A one-off at the next time; DTSTART is usually in the past.
+				start = *r.NextAt
+			case strings.TrimSpace(body) == "":
+				return fmt.Errorf("reminder #%d has no next time; give at", r.ID)
 			case current != nil:
 				start = current.DTStart
 			case r.NextAt != nil:

@@ -251,6 +251,18 @@ func TestUpdateSnoozeMoveAndCancel(t *testing.T) {
 	}
 }
 
+func TestOneOffFromOldSeriesStartsAtNextTime(t *testing.T) {
+	f := newFixture(t, "2026-11-01T10:00")
+	_, id := f.create(CreateInput{Title: "Bins", At: "2026-11-02T19:00", RRule: "FREQ=WEEKLY"})
+	f.set("2026-11-30T19:00")
+	f.fire()                  // next_at moves to Mon 7 Dec
+	f.set("2026-12-05T10:00") // DTSTART is a month in the past
+	out, err := f.svc.Update(context.Background(), UpdateInput{ID: id, RRule: ptr("")})
+	if err != nil || strings.Contains(out, "repeats") || !strings.Contains(out, "Mon 7 Dec, 19:00") {
+		t.Fatalf("one-off: %q, %v", out, err)
+	}
+}
+
 func TestInputValidation(t *testing.T) {
 	f := newFixture(t, "2026-12-05T10:00")
 	for _, in := range []CreateInput{
