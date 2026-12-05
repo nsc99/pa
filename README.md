@@ -67,7 +67,8 @@ bash scripts/test-container.sh ./result      # Linux + Docker: smoke test of the
 ## Images
 
 `.github/workflows/publish-images.yml` builds every image natively on amd64 and arm64 runners, smoke-tests it, and
-(outside pull requests) pushes `ghcr.io/nsc99/<image>:sha-<commit>`, plus `latest` for master's head.
+(outside pull requests) pushes `ghcr.io/nsc99/<image>:sha-<commit>`, plus `latest` for master's head. The packages
+are public so lab pulls without credentials; publishing fails until a new package is set to public in its settings.
 
 | Image | Source | Smoke test |
 |---|---|---|
