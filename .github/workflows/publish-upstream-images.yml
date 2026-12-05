@@ -1,6 +1,6 @@
 name: Publish upstream images
 
-# Third-party sources built from their own Dockerfiles at a pinned ref. Their
+# Third-party sources built from their own Dockerfiles at a pinned commit. Their
 # dependencies are not locked, so a rebuild can change the image: run only when
 # a pin, a smoke test or the publish script changes, or on demand.
 on:
@@ -41,12 +41,14 @@ jobs:
           - name: nanobot
             repository: HKUDS/nanobot
             # renovate: datasource=github-tags depName=HKUDS/nanobot
-            ref: v0.4.2
+            ref: 0dc8679edcc6061fbcdf3de13c7e16000e9d1b65 # v0.4.2
+            version: v0.4.2
             build-args: NANOBOT_CHANNELS=telegram
           - name: cronometer-mcp
             repository: nsc99/cronometer-api-mcp
             # renovate: datasource=git-refs depName=https://github.com/nsc99/cronometer-api-mcp branch=feat/tool-allowlist
             ref: e0bc452abe0c7ecc7e272277b354d1151b7d7359
+            version: e0bc452abe0c7ecc7e272277b354d1151b7d7359
             build-args: ""
     runs-on: ${{ matrix.platform.runner }}
     steps:
@@ -60,7 +62,7 @@ jobs:
       - name: Build image
         env:
           NAME: ${{ matrix.image.name }}
-          REF: ${{ matrix.image.ref }}
+          VERSION: ${{ matrix.image.version }}
           BUILD_ARGS: ${{ matrix.image.build-args }}
         run: |
           set -euo pipefail
@@ -68,7 +70,7 @@ jobs:
           for arg in $BUILD_ARGS; do args+=(--build-arg "$arg"); done
           docker buildx build --load --tag "$NAME:local" "${args[@]}" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.version=$REF" \
+            --label "org.opencontainers.image.version=$VERSION" \
             --label "org.opencontainers.image.revision=$(git -C src rev-parse HEAD)" \
             src
       - name: Smoke test container

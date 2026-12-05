@@ -25,11 +25,11 @@
   },
   "customManagers": [
     {
-      "description": "Upstream image sources pinned to a release tag in the image workflow",
+      "description": "Upstream image sources pinned to a release tag's commit; the tag comment and version key follow",
       "customType": "regex",
       "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>github-tags) depName=(?<depName>\\S+)\\n\\s*ref: (?<currentValue>\\S+)"
+        "# renovate: datasource=(?<datasource>github-tags) depName=(?<depName>\\S+)\\n\\s*ref: (?<currentDigest>[0-9a-f]{40}) # (?<currentValue>\\S+)\\n\\s*version: \\S+"
       ]
     },
     {
@@ -37,7 +37,7 @@
       "customType": "regex",
       "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) branch=(?<currentValue>\\S+)\\n\\s*ref: (?<currentDigest>[0-9a-f]{40})"
+        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) branch=(?<currentValue>\\S+)\\n\\s*ref: (?<currentDigest>[0-9a-f]{40})\\n\\s*version: [0-9a-f]{40}"
       ]
     }
   ],
