@@ -74,7 +74,7 @@ func (g *GitHub) OpenItems(ctx context.Context, now time.Time) ([]OpenItem, erro
 		}
 		batch, err := g.page(ctx, page)
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("github issues: no complete answer within %s", g.Deadline)
+			return nil, errors.New("github issues: GitHub did not answer in time")
 		}
 		if err != nil {
 			return nil, err

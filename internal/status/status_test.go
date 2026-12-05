@@ -320,7 +320,7 @@ func TestGitHubOverallDeadlineAcrossPages(t *testing.T) {
 	s.GitHub.Deadline = 200 * time.Millisecond
 	start := time.Now()
 	_, err := s.GitHub.OpenItems(context.Background(), now)
-	if err == nil || err.Error() != "github issues: no complete answer within 200ms" {
+	if err == nil || err.Error() != "github issues: GitHub did not answer in time" {
 		t.Fatalf("err %v", err)
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
@@ -337,7 +337,7 @@ func TestBlockingServersTimeOut(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	s.GitHub.Deadline = 200 * time.Millisecond
-	if _, err := s.GitHub.OpenItems(context.Background(), now); err == nil || err.Error() != "github issues: no complete answer within 200ms" {
+	if _, err := s.GitHub.OpenItems(context.Background(), now); err == nil || err.Error() != "github issues: GitHub did not answer in time" {
 		t.Fatalf("github err %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
