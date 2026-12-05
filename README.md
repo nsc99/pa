@@ -63,3 +63,18 @@ bash scripts/test-container.sh ./result      # Linux + Docker: smoke test of the
 ```
 
 `PA_TEST_DATABASE_URL` points the tests at an existing server instead; its user must be allowed to create databases.
+
+## Images
+
+`.github/workflows/publish-images.yml` builds every image natively on amd64 and arm64 runners, smoke-tests it, and
+(outside pull requests) pushes `ghcr.io/nsc99/<image>:sha-<commit>`, plus `latest` for master's head.
+
+| Image | Source | Smoke test |
+|---|---|---|
+| `assistant-tools` | `nix build .#packages.<system>.container` | `scripts/test-container.sh <image-archive>` |
+| `nanobot` | `HKUDS/nanobot` at the tag pinned in the workflow, `NANOBOT_CHANNELS=telegram` | `scripts/test-nanobot.sh` |
+| `cronometer-mcp` | `nsc99/cronometer-api-mcp` at the commit pinned in the workflow | `scripts/test-cronometer-mcp.sh` |
+
+Renovate bumps the pinned tag and commit via the `# renovate:` comments in the workflow. When bumping
+`cronometer-mcp`, check that the allow-list in `scripts/test-cronometer-mcp.sh` and lab's `CRONOMETER_MCP_TOOLS` still
+match tools that exist.
