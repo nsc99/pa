@@ -128,3 +128,32 @@ nix build                                    # binary; runs the tests and vet
 nix build .#container                        # Linux only: image assistant-tools:local, user 10001, no shell
 bash scripts/test-container.sh ./result      # Linux + Docker: smoke test of the image
 ```
+
+## Images
+
+Every image is built natively on amd64 and arm64 runners and smoke-tested. Outside pull requests,
+`scripts/publish-image.sh` pushes `ghcr.io/nsc99/<image>:sha-<commit>` (per architecture, then the multi-arch
+manifest), plus `latest` when the push is master's current head. Each workflow runs one build at a time per ref, so
+rolling tags stay in order.
+
+| Image | Workflow | Source | Smoke test |
+|---|---|---|---|
+| `assistant-tools` | `publish-images.yml` | `nix build .#packages.<system>.container` | `scripts/test-container.sh <image-archive>` |
+| `nanobot` | `publish-upstream-images.yml` | `HKUDS/nanobot` at the pinned commit of a release tag, `NANOBOT_CHANNELS=telegram` | `scripts/test-nanobot.sh` |
+| `cronometer-mcp` | `publish-upstream-images.yml` | `nsc99/cronometer-api-mcp` at the pinned commit | `scripts/test-cronometer-mcp.sh` |
+
+- `publish-upstream-images.yml` runs only when it, an upstream smoke test or `publish-image.sh` changes, or by
+  `workflow_dispatch`. The upstream Dockerfiles install unlocked dependencies, so a rebuild can change the image;
+  unrelated commits must not move their `latest`. Base-image fixes therefore arrive with a pin bump or a manual run.
+- Upstream sources are pinned by commit, never by tag, since a third-party tag can be re-pointed. The `version` key
+  only feeds the `org.opencontainers.image.version` label.
+- Both upstream images publish only after every build leg passes, so a failing leg of one holds back the other.
+- Smoke tests: nanobot starts through the root entrypoint and as uid 1000 (as in lab) and has the Telegram channel's
+  dependencies. cronometer-mcp lists its tools without credentials (the client logs in lazily) as non-root on a
+  read-only root filesystem, and `CRONOMETER_MCP_TOOLS` narrows `tools/list` to exactly the lab allow-list.
+- The packages are public so lab pulls without credentials. A new GHCR package starts private and only its settings
+  page can make it public, so publishing fails its anonymous-pull check until someone does.
+
+Renovate bumps the pins through the `# renovate:` lines in the workflow: for nanobot the commit and `version`
+together (github-tags with digest), for cronometer-mcp the head of its branch. When bumping `cronometer-mcp`, check
+that the allow-list in `scripts/test-cronometer-mcp.sh` and lab's `CRONOMETER_MCP_TOOLS` still match tools that exist.
