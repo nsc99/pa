@@ -1,4 +1,3 @@
-// Package metrics defines the Prometheus metrics of the lab alert contract.
 package metrics
 
 import (
@@ -13,19 +12,16 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// OverdueAfter is how late an unfired schedule must be to count as overdue.
 const OverdueAfter = 5 * time.Minute
 
-// Metrics holds the instruments other packages update.
 type Metrics struct {
 	Registry            *prometheus.Registry
 	TelegramLastSuccess prometheus.Gauge
-	RoutineStepFailures prometheus.Counter // incremented by the routine runner
-	RunsFailed          prometheus.Counter // incremented by the routine runner
+	RoutineStepFailures prometheus.Counter
+	RunsFailed          prometheus.Counter
+	OutboxFailed        prometheus.Counter
 }
 
-// New registers the contract metrics. assistant_schedules_overdue is computed
-// from the database on every scrape, so a stuck scheduler still shows up.
 func New(pool *pgxpool.Pool) *Metrics {
 	m := &Metrics{
 		Registry: prometheus.NewRegistry(),
@@ -41,9 +37,13 @@ func New(pool *pgxpool.Pool) *Metrics {
 			Name: "assistant_runs_failed_total",
 			Help: "Scheduled runs that failed or were skipped.",
 		}),
+		OutboxFailed: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "assistant_outbox_failed_total",
+			Help: "Outbox messages Telegram rejected for good (400); they are not retried.",
+		}),
 	}
 	m.Registry.MustRegister(
-		m.TelegramLastSuccess, m.RoutineStepFailures, m.RunsFailed,
+		m.TelegramLastSuccess, m.RoutineStepFailures, m.RunsFailed, m.OutboxFailed,
 		&overdue{pool: pool},
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
@@ -51,7 +51,6 @@ func New(pool *pgxpool.Pool) *Metrics {
 	return m
 }
 
-// Handler serves /metrics. A failed overdue query fails only that metric.
 func (m *Metrics) Handler() http.Handler {
 	return promhttp.HandlerFor(m.Registry, promhttp.HandlerOpts{ErrorHandling: promhttp.ContinueOnError})
 }
@@ -75,8 +74,6 @@ func (o *overdue) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(overdueDesc, prometheus.GaugeValue, float64(count))
 }
 
-// CountOverdue counts active schedules whose next fire or nag is more than
-// OverdueAfter in the past. Routines count only once approved.
 func CountOverdue(ctx context.Context, pool *pgxpool.Pool, now time.Time) (int, error) {
 	var n int
 	err := pool.QueryRow(ctx, `

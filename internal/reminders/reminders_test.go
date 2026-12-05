@@ -35,7 +35,6 @@ func newFixture(t *testing.T, now string) *fixture {
 	return f
 }
 
-// set moves the clock to a Berlin wall-clock time.
 func (f *fixture) set(local string) {
 	t, err := time.ParseInLocation("2006-01-02T15:04", local, f.loc)
 	if err != nil {
@@ -164,7 +163,6 @@ func TestMissedDuringDowntimeFiresOnceMarkedLate(t *testing.T) {
 	f := newFixture(t, "2026-12-05T07:00")
 	_, daily := f.create(CreateInput{Title: "Water plants", At: "2026-12-05T08:00", RRule: "FREQ=DAILY"})
 	_, once := f.create(CreateInput{Title: "Bin day", At: "2026-12-06T19:00"})
-	// The service was down from 07:00 on the 5th until 10:30 on the 7th.
 	f.set("2026-12-07T10:30")
 	got := f.fire()
 	expect(t, got,
@@ -173,19 +171,17 @@ func TestMissedDuringDowntimeFiresOnceMarkedLate(t *testing.T) {
 	if next := f.state(daily).NextAt; next == nil || next.In(f.loc).Format("2006-01-02 15:04") != "2026-12-08 08:00" {
 		t.Fatalf("daily should resume tomorrow, got %v", next)
 	}
-	// One tick of normal delay is not late.
 	f.set("2026-12-08T08:01")
 	expect(t, f.fire(), "⏰ Water plants (#"+itoa(daily)+")")
 }
 
-// Regression: "done" after a fire must not drop the next occurrence.
 func TestDoneAfterFireKeepsNextOccurrence(t *testing.T) {
 	f := newFixture(t, "2026-12-05T07:00")
 	ctx := context.Background()
 	_, id := f.create(CreateInput{Title: "Pills", At: "2026-12-05T08:00", RRule: "FREQ=DAILY", NagEvery: "30m"})
 	f.set("2026-12-05T08:00")
 	expect(t, f.fire(), "⏰ Pills (#"+itoa(id)+")")
-	for range 2 { // a second done must not skip either
+	for range 2 {
 		out, err := f.svc.Done(ctx, id)
 		if err != nil || !strings.Contains(out, "Sun 6 Dec, 08:00") {
 			t.Fatalf("done: %q, %v", out, err)
@@ -198,7 +194,7 @@ func TestDoneAfterFireKeepsNextOccurrence(t *testing.T) {
 }
 
 func TestSkipNextIsExplicit(t *testing.T) {
-	f := newFixture(t, "2026-12-05T10:00") // Saturday
+	f := newFixture(t, "2026-12-05T10:00")
 	ctx := context.Background()
 	_, id := f.create(CreateInput{Title: "Weekly review", At: "2026-12-06T18:00", RRule: "FREQ=WEEKLY"})
 	out, err := f.svc.Update(ctx, UpdateInput{ID: id, SkipNext: true})
@@ -217,14 +213,12 @@ func TestUpdateSnoozeMoveAndCancel(t *testing.T) {
 	_, id := f.create(CreateInput{Title: "Call mum", At: "2026-12-05T11:00", RRule: "FREQ=WEEKLY;BYDAY=SA"})
 	f.set("2026-12-05T11:00")
 	expect(t, f.fire(), "⏰ Call mum (#"+itoa(id)+")")
-	// "in an hour"
 	if _, err := f.svc.Update(ctx, UpdateInput{ID: id, SnoozeUntil: ptr("2026-12-05T12:00")}); err != nil {
 		t.Fatal(err)
 	}
 	f.set("2026-12-05T12:00")
 	expect(t, f.fire(), "⏰ Still open: Call mum (#"+itoa(id)+")")
 	expect(t, f.fire())
-	// Move the series to Sundays 17:30 in Tokyo.
 	out, err := f.svc.Update(ctx, UpdateInput{ID: id, At: ptr("2026-12-06T17:30"), RRule: ptr("FREQ=WEEKLY;BYDAY=SU"), TZ: ptr("Asia/Tokyo")})
 	if err != nil || !strings.Contains(out, "Sun 6 Dec, 17:30 (Asia/Tokyo), repeats FREQ=WEEKLY;BYDAY=SU") {
 		t.Fatalf("move: %q, %v", out, err)
@@ -232,7 +226,6 @@ func TestUpdateSnoozeMoveAndCancel(t *testing.T) {
 	if _, err := f.svc.Update(ctx, UpdateInput{ID: id, TZ: ptr("Asia/Tokyo")}); err == nil {
 		t.Fatal("tz without at accepted")
 	}
-	// Make it a one-off at its next time.
 	out, err = f.svc.Update(ctx, UpdateInput{ID: id, RRule: ptr("")})
 	if err != nil || strings.Contains(out, "repeats") {
 		t.Fatalf("one-off: %q, %v", out, err)
@@ -248,6 +241,35 @@ func TestUpdateSnoozeMoveAndCancel(t *testing.T) {
 	}
 	if _, err := f.svc.Update(ctx, UpdateInput{ID: 999}); err == nil || !strings.Contains(err.Error(), "no reminder #999") {
 		t.Fatalf("unknown id: %v", err)
+	}
+}
+
+func TestOneOffFromOldSeriesStartsAtNextTime(t *testing.T) {
+	f := newFixture(t, "2026-11-01T10:00")
+	_, id := f.create(CreateInput{Title: "Bins", At: "2026-11-02T19:00", RRule: "FREQ=WEEKLY"})
+	f.set("2026-11-30T19:00")
+	f.fire()
+	f.set("2026-12-05T10:00")
+	out, err := f.svc.Update(context.Background(), UpdateInput{ID: id, RRule: ptr("")})
+	if err != nil || strings.Contains(out, "repeats") || !strings.Contains(out, "Mon 7 Dec, 19:00") {
+		t.Fatalf("one-off: %q, %v", out, err)
+	}
+}
+
+func TestInvalidStoredZoneFailsTheReminderVisibly(t *testing.T) {
+	f := newFixture(t, "2026-12-05T07:00")
+	ctx := context.Background()
+	_, id := f.create(CreateInput{Title: "Stretch", At: "2026-12-05T08:00", RRule: "FREQ=DAILY"})
+	if _, err := f.pool.Exec(ctx, `update schedules set tz = 'Mars/Olympus' where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := f.svc.Update(ctx, UpdateInput{ID: id, Title: ptr("x")}); err == nil || !strings.Contains(err.Error(), "invalid stored time zone") {
+		t.Fatalf("update with a broken zone: %q, %v", out, err)
+	}
+	f.set("2026-12-05T08:00")
+	expect(t, f.fire(), "⏰ Stretch (#"+itoa(id)+"). Its time zone is invalid, so it will not repeat; set a new time with tz.")
+	if r := f.state(id); r.Active {
+		t.Fatalf("reminder with a broken zone keeps repeating: %+v", r)
 	}
 }
 

@@ -135,6 +135,7 @@ func TestReminderEndToEnd(t *testing.T) {
 		`(?m)^assistant_schedules_overdue 0$`,
 		`(?m)^assistant_routine_step_failures_total 0$`,
 		`(?m)^assistant_runs_failed_total 0$`,
+		`(?m)^assistant_outbox_failed_total 0$`,
 	} {
 		if !regexp.MustCompile(re).MatchString(metrics) {
 			t.Errorf("metrics missing %s", re)
@@ -148,7 +149,6 @@ func TestOverdueMetricAndHealth(t *testing.T) {
 	if body := get(t, server.URL+"/healthz"); body != "ok\n" {
 		t.Fatalf("healthz %q", body)
 	}
-
 	if _, err := a.Pool.Exec(ctx, `insert into schedules (kind, title, next_at) values ('reminder', 'x', now() - interval '10 minutes'),
 		('routine', 'unapproved', now() - interval '1 hour')`); err != nil {
 		t.Fatal(err)

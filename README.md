@@ -37,8 +37,13 @@ so reminders keep working when the AI provider is down.
   transaction. Messages read `⏰ <title> (#<id>)`; nags `⏰ Still open: <title> (#<id>)`. A reminder that fires more
   than 2 min late (downtime) says `late: was due …`; a repeating one fires once and resumes at its next future
   occurrence.
+- `reminder_done` only acknowledges: it stops nagging and finishes a one-off; a repeating reminder keeps its schedule.
+  Skipping one occurrence is `reminder_update {skip_next: true}`, stopping for good `{cancel: true}`.
 - The outbox sender delivers in id order to `TELEGRAM_USER_ID` as plain text. A crash between Telegram's reply and the
-  `sent_at` update repeats the message once (accepted). A failing message blocks the queue and is retried with backoff.
+  `sent_at` update repeats the message once (accepted). A message Telegram rejects
+  with 400 (e.g. too long) is marked `failed_at` with its `error`, counted in `assistant_outbox_failed_total` and
+  skipped; 429, 5xx and network errors block the queue and are retried with backoff. Texts are truncated to 4096
+  UTF-16 units.
 - `assistant_telegram_last_success_timestamp_seconds` moves when a message was delivered, or when `getMe` succeeded
   (about once a minute) while nothing was waiting; a stuck queue therefore lets it go stale.
 - `assistant_schedules_overdue` is computed from the database on every scrape, so a stuck scheduler shows up.
@@ -63,6 +68,69 @@ so reminders keep working when the AI provider is down.
   `assistant_runs_failed_total` counts skipped, stopped and interrupted runs.
 - The HA client opens one MCP session per operation, without the standalone SSE stream and without retries (a retried
   POST could switch a device twice).
+
+### Metrics
+
+| Metric | Meaning |
+|---|---|
+| `assistant_telegram_last_success_timestamp_seconds` | gauge: last delivered message, or last successful `getMe` while the queue was empty |
+| `assistant_schedules_overdue` | gauge: active schedules due more than 5 min ago that have not fired |
+| `assistant_outbox_failed_total` | counter: outbox rows Telegram rejected with 400; they are skipped, not retried |
+| `assistant_routine_step_failures_total`, `assistant_runs_failed_total` | counters for routines |
+
+A wrong `TELEGRAM_USER_ID` makes Telegram answer 400 (chat not found), so every message fails. The queue still
+empties and `getMe` keeps succeeding, so the Telegram gauge stays fresh: only `assistant_outbox_failed_total` shows
+it, and the lab alerts on that counter. After fixing the cause, queue the wrongly failed rows again:
+
+```sql
+update outbox set failed_at = null, error = null
+where failed_at is not null and sent_at is null and failed_at > '<time the problem started>';
+```
+
+The sender picks them up on its next poll (within 5 s), in id order.
+
+### Schema
+
+`internal/db/migrations/0001_init.sql` is the blueprint schema. Columns whose meaning is not obvious:
+
+| Column | Meaning |
+|---|---|
+| `schedules.kind` | `reminder`; `routine` (approved HA steps in `steps`, runs only once `approved_at` is set); `check` (prompt for the model in `instruction`, last report in `last_result`) |
+| `schedules.replaces` | an edit of a routine creates a new row and deactivates the old one |
+| `schedules.next_at` | next fire; null once a one-off has fired |
+| `schedules.rrule` | null for a one-off, else `DTSTART;TZID=<zone>:<local>\nRRULE:<body>` |
+| `schedules.nag_every`, `nag_at` | reminder: repeat interval until done, and the next repeat (cleared by done) |
+| `routine_runs.step_results` | one entry per step, written before the next step starts |
+| `schedules.approval_code`, `approval_attempts` | routine draft: code sent only to Telegram, and wrong tries so far (0002) |
+| `routine_runs.due_at`, `finished_at`, `outcome` | the occurrence a run is for; null `finished_at` while in progress; `ok`, `errors`, `failed`, `interrupted`, `skipped` (0002) |
+| `outbox.ref` | what a message is about, e.g. `schedule:12` |
+| `outbox.failed_at`, `error` | Telegram rejected the row for good (400); delivery moved on |
+
+### Design notes
+
+- Times: the binary embeds `time/tzdata` because the image has no zoneinfo. A zone is validated on write; a reminder
+  whose stored zone no longer loads fires once at its stored instant with a note, is logged, and does not repeat.
+- Secrets never reach logs or errors: net/http's `*url.Error` quotes the Bot API URL with the token, so the Telegram
+  client unwraps it; pgx parse errors can quote `DATABASE_URL`, so `db.Open` replaces the message. Config errors name
+  the variable, never the value.
+- The pool is capped at 4 connections (the shared CNPG cluster allows 100 in total). Migrations run in file-name order
+  in one transaction under an advisory lock, so concurrent starts are safe.
+- MCP endpoints are stateless with JSON responses: an assistant-tools restart does not invalidate nanobot's MCP
+  session, and the tools never call back into the client. Both endpoints advertise the tools capability, so
+  `tools/list` works on an endpoint without tools.
+- The scheduler's first tick runs at start, which catches up on everything missed during downtime. One failing job
+  does not stop the others. At most 100 reminders fire per tick; the rest fire on the next one.
+- `Sender.Notify` wakes the sender at once unless it is backing off after an error (backoff doubles from the 5 s poll
+  up to 5 min; a 429 waits for `retry_after`).
+- Tests (`internal/dbtest`): each test package starts its own cluster with `initdb` in a temporary directory, Unix
+  socket only, and each test gets a fresh migrated database. `PG*` variables are removed from the environment of
+  `initdb`/`pg_ctl` so they cannot redirect the cluster, and the socket directory falls back to `/tmp` when `TMPDIR`
+  is too long for a Unix socket path (about 104 bytes on macOS). Tests never skip for lack of a database.
+- `scripts/test-container.sh IMAGE_ARCHIVE` (Linux + Docker) starts a throwaway Postgres on 127.0.0.1 and the image
+  with synthetic configuration, a read-only root filesystem and no capabilities. Telegram's host name points at
+  127.0.0.1, so no request leaves the machine. It re-runs itself in `nix develop` when `initdb` is missing.
+- The image (`.#container`) holds only the static binary and CA certificates: no shell, no writable paths, user
+  10001. `-race` in the tests needs cgo; the binary itself is built without it.
 
 ### Extending
 

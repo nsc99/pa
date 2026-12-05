@@ -8,12 +8,10 @@ import (
 	"github.com/nsc99/pa/internal/mcpx"
 )
 
-// IDInput identifies one reminder.
 type IDInput struct {
 	ID int64 `json:"id" jsonschema:"reminder number, shown as (#id) in messages"`
 }
 
-// AddTools registers reminder_create, reminder_list, reminder_update and reminder_done.
 func (s *Service) AddTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "reminder_create",

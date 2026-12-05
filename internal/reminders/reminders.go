@@ -16,10 +16,8 @@ import (
 )
 
 const (
-	LateAfter = 2 * time.Minute
-
-	MinNag = 5 * time.Minute
-
+	LateAfter      = 2 * time.Minute
+	MinNag         = 5 * time.Minute
 	maxFirePerTick = 100
 	maxTitle       = 500
 )
@@ -28,8 +26,7 @@ type Service struct {
 	Pool       *pgxpool.Pool
 	DefaultLoc *time.Location
 	Now        func() time.Time
-
-	Notify func()
+	Notify     func()
 }
 
 type reminder struct {
@@ -53,12 +50,12 @@ func scan(row pgx.Row) (reminder, error) {
 	return r, err
 }
 
-func (r reminder) location() *time.Location {
+func (r reminder) location() (*time.Location, error) {
 	loc, err := time.LoadLocation(r.TZ)
 	if err != nil {
-		return time.UTC
+		return nil, fmt.Errorf("reminder #%d has an invalid stored time zone %q", r.ID, r.TZ)
 	}
-	return loc
+	return loc, nil
 }
 
 func (r reminder) rule() (*recur.Rule, error) {
@@ -99,7 +96,11 @@ func (s *Service) fireOne(ctx context.Context, now time.Time) (bool, error) {
 			return err
 		}
 		found = true
-		loc := r.location()
+		loc, zoneErr := r.location()
+		if zoneErr != nil {
+			slog.Error("reminder has an invalid stored time zone; firing it as a one-off", "schedule_id", r.ID, "tz", r.TZ)
+			loc = s.DefaultLoc
+		}
 		var text string
 		nextAt, nagAt := r.NextAt, r.NagAt
 		if r.NextAt != nil && !r.NextAt.After(now) {
@@ -108,7 +109,9 @@ func (s *Service) fireOne(ctx context.Context, now time.Time) (bool, error) {
 				text += fmt.Sprintf(", late: was due %s", recur.Format(*r.NextAt, loc, now))
 			}
 			nextAt = nil
-			if rule, err := r.rule(); err != nil {
+			if zoneErr != nil {
+				text += ". Its time zone is invalid, so it will not repeat; set a new time with tz."
+			} else if rule, err := r.rule(); err != nil {
 				slog.Error("reminder has an invalid stored rule; firing it as a one-off", "schedule_id", r.ID, "error", err)
 				text += ". Its repeat rule is invalid, so it will not repeat; set a new one."
 			} else if rule != nil {
@@ -226,7 +229,7 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (string, error) {
 		if !r.Active && in.At == nil && in.SnoozeUntil == nil {
 			return fmt.Errorf("reminder #%d is finished; give at to schedule it again", r.ID)
 		}
-		loc := r.location()
+		loc, zoneErr := r.location()
 		if in.TZ != nil {
 			if in.At == nil {
 				return errors.New("tz can only be changed together with at")
@@ -235,6 +238,8 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (string, error) {
 			if loc, err = recur.LoadZone(*in.TZ, s.DefaultLoc); err != nil {
 				return err
 			}
+		} else if zoneErr != nil {
+			return fmt.Errorf("%w; give at and tz", zoneErr)
 		}
 		if in.Title != nil {
 			title, err := cleanTitle(*in.Title)
@@ -271,6 +276,10 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (string, error) {
 					return err
 				}
 				r.NagAt = nil
+			case strings.TrimSpace(body) == "" && r.NextAt != nil:
+				start = *r.NextAt
+			case strings.TrimSpace(body) == "":
+				return fmt.Errorf("reminder #%d has no next time; give at", r.ID)
 			case current != nil:
 				start = current.DTStart
 			case r.NextAt != nil:
@@ -301,7 +310,7 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (string, error) {
 				r.NextAt = &next
 			}
 			r.Active = r.NextAt != nil || r.NagAt != nil
-			result = fmt.Sprintf("Skipped %s. ", recur.Format(skipped, r.location(), now))
+			result = fmt.Sprintf("Skipped %s. ", recur.Format(skipped, loc, now))
 		}
 		if in.SnoozeUntil != nil {
 			until, err := recur.ParseLocal(*in.SnoozeUntil, loc)
@@ -361,15 +370,19 @@ func (s *Service) modify(ctx context.Context, id int64, change func(*reminder) e
 }
 
 func (s *Service) describe(r reminder, now time.Time) string {
-	loc := r.location()
 	var b strings.Builder
 	fmt.Fprintf(&b, "#%d %q", r.ID, r.Title)
 	if !r.Active {
 		b.WriteString(": finished")
 		return b.String()
 	}
+	loc, err := r.location()
 	zone := ""
-	if loc.String() != s.DefaultLoc.String() {
+	switch {
+	case err != nil:
+		loc = s.DefaultLoc
+		zone = fmt.Sprintf(" (invalid time zone %q, shown in %s)", r.TZ, loc)
+	case loc.String() != s.DefaultLoc.String():
 		zone = " (" + loc.String() + ")"
 	}
 	rule, _ := r.rule()
