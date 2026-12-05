@@ -48,6 +48,26 @@ so reminders keep working when the AI provider is down.
   (about once a minute) while nothing was waiting; a stuck queue therefore lets it go stale.
 - `assistant_schedules_overdue` is computed from the database on every scrape, so a stuck scheduler shows up.
 
+### Metrics
+
+| Metric | Meaning |
+|---|---|
+| `assistant_telegram_last_success_timestamp_seconds` | gauge: last delivered message, or last successful `getMe` while the queue was empty |
+| `assistant_schedules_overdue` | gauge: active schedules due more than 5 min ago that have not fired |
+| `assistant_outbox_failed_total` | counter: outbox rows Telegram rejected with 400; they are skipped, not retried |
+| `assistant_routine_step_failures_total`, `assistant_runs_failed_total` | counters for routines |
+
+A wrong `TELEGRAM_USER_ID` makes Telegram answer 400 (chat not found), so every message fails. The queue still
+empties and `getMe` keeps succeeding, so the Telegram gauge stays fresh: only `assistant_outbox_failed_total` shows
+it, and the lab alerts on that counter. After fixing the cause, queue the wrongly failed rows again:
+
+```sql
+update outbox set failed_at = null, error = null
+where failed_at is not null and sent_at is null and failed_at > '<time the problem started>';
+```
+
+The sender picks them up on its next poll (within 5 s), in id order.
+
 ### Schema
 
 `internal/db/migrations/0001_init.sql` is the blueprint schema. Columns whose meaning is not obvious:
