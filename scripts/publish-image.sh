@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Push image-<name>-{amd64,arm64}.tar[.gz] from the working directory to
-# ghcr.io/nsc99/<name> as sha-<commit>-<arch>, then the multi-arch manifest as
-# sha-<commit>, plus latest when the push is master's current head.
-# Runs in GitHub Actions after `docker login ghcr.io`, then checks that the
-# image pulls anonymously.
 set -euo pipefail
 name=${1:?image name required}
 image=ghcr.io/nsc99/$name
@@ -25,8 +20,6 @@ for tag in "${tags[@]}"; do
     "$image:sha-$revision-amd64" "$image:sha-$revision-arm64"
   docker manifest push "$image:$tag"
 done
-# Lab pulls without credentials. A new GHCR package starts private, and only the
-# package settings page can make it public, so fail loudly until someone does.
 if ! DOCKER_CONFIG=$(mktemp -d) docker manifest inspect "$image:sha-$revision" >/dev/null; then
   echo "::error::$image is not anonymously pullable; set the package to public in its GitHub settings" >&2
   exit 1

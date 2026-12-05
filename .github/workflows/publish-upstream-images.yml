@@ -1,8 +1,4 @@
 name: Publish upstream images
-
-# Third-party sources built from their own Dockerfiles at a pinned commit. Their
-# dependencies are not locked, so a rebuild can change the image: run only when
-# a pin, a smoke test or the publish script changes, or on demand.
 on:
   pull_request:
     paths:
@@ -22,7 +18,6 @@ on:
 permissions:
   contents: read
 
-# Keep rolling tags ordered while allowing all builds to finish.
 concurrency:
   group: images-upstream-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
@@ -41,7 +36,7 @@ jobs:
           - name: nanobot
             repository: HKUDS/nanobot
             # renovate: datasource=github-tags depName=HKUDS/nanobot
-            ref: 0dc8679edcc6061fbcdf3de13c7e16000e9d1b65 # v0.4.2
+            ref: 0dc8679edcc6061fbcdf3de13c7e16000e9d1b65
             version: v0.4.2
             build-args: NANOBOT_CHANNELS=telegram
           - name: cronometer-mcp
@@ -83,8 +78,6 @@ jobs:
           path: image-${{ matrix.image.name }}-${{ matrix.platform.arch }}.tar
           retention-days: 3
 
-  # Publishes after every build leg passes, so nanobot and cronometer-mcp ship
-  # together: a failed leg of either image holds back both.
   publish:
     if: github.event_name != 'pull_request'
     needs: build

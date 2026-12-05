@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Smoke test for the cronometer-mcp image, without credentials: the Cronometer
-# client logs in lazily, so listing tools works with placeholder values. Runs
-# non-root on a read-only root filesystem like lab, and checks that
-# CRONOMETER_MCP_TOOLS narrows tools/list to exactly the lab allow-list.
 set -euo pipefail
 image=${1:?image reference required}
 allowed=search_foods,get_food_details,get_recent_foods,get_frequent_foods,import_recipe,add_recipe,update_recipe,add_custom_food,add_food_entry,update_food_entry,remove_food_entry,get_food_log,get_daily_nutrition,get_macro_targets
@@ -24,7 +20,6 @@ for _ in {1..120}; do
 done
 curl -fsS "$base/healthz" >/dev/null
 
-# Streamable HTTP answers either JSON or one SSE event; print the JSON-RPC body.
 rpc() {
   curl -fsS --max-time 60 "$base/mcp" -H 'Content-Type: application/json' \
     -H 'Accept: application/json, text/event-stream' "$@" \

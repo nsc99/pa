@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Smoke test for the nanobot image: the CLI starts both through the root
-# entrypoint (setpriv drop) and as uid 1000 (how lab runs it), and the
-# Telegram channel's dependencies are baked in.
 set -euo pipefail
 image=${1:?image reference required}
 docker run --rm "$image" --version
