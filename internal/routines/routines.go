@@ -1,6 +1,3 @@
-// Package routines stores routines (schedules of kind 'routine'): the model
-// drafts one, the user approves it with a code that only Telegram shows, and
-// the scheduler runs its steps against Home Assistant without the model.
 package routines
 
 import (
@@ -24,24 +21,22 @@ import (
 )
 
 const (
-	// MaxApprovalAttempts wrong codes discard a draft.
 	MaxApprovalAttempts = 5
 	maxTitle            = 200
-	codeLetters         = "ABCDEFGHJKLMNPQRSTUVWXYZ" // no I and O, they read like 1 and 0
+	codeLetters         = "ABCDEFGHJKLMNPQRSTUVWXYZ"
 )
 
-// Service implements routines on Postgres and Home Assistant.
 type Service struct {
 	Pool       *pgxpool.Pool
 	HA         *hass.Client
 	DefaultLoc *time.Location
 	Now        func() time.Time
-	// Notify is called after messages were queued in the outbox.
+
 	Notify func()
-	// StepFailures and RunsFailed may be nil in tests.
+
 	StepFailures prometheus.Counter
 	RunsFailed   prometheus.Counter
-	// Sleep waits for d or until ctx ends; nil uses a timer.
+
 	Sleep func(ctx context.Context, d time.Duration) error
 
 	mu      sync.Mutex
@@ -104,7 +99,6 @@ func inc(c prometheus.Counter) {
 	}
 }
 
-// DraftInput are routine_draft's arguments.
 type DraftInput struct {
 	Title    string `json:"title" jsonschema:"short name of the routine, e.g. Evening lights"`
 	At       string `json:"at" jsonschema:"local date and time YYYY-MM-DDTHH:MM in tz, no offset; for a repeating routine the first occurrence, whose time of day is used for all occurrences"`
@@ -115,9 +109,6 @@ type DraftInput struct {
 	Replaces int64  `json:"replaces,omitempty" jsonschema:"number of an approved routine this draft changes; the old version keeps running until this one is approved"`
 }
 
-// Draft validates a routine against Home Assistant, stores it unapproved and
-// sends the preview with the approval code to Telegram. The result never
-// contains the code.
 func (s *Service) Draft(ctx context.Context, in DraftInput) (string, error) {
 	now := s.Now()
 	title := strings.Join(strings.Fields(in.Title), " ")
@@ -187,7 +178,6 @@ func (s *Service) Draft(ctx context.Context, in DraftInput) (string, error) {
 		r.ID, r.Title, r.ID), nil
 }
 
-// preview is the Telegram message for a draft.
 func (s *Service) preview(r routine, entities map[int]hass.Entity, code string, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "New routine #%d %q", r.ID, r.Title)
@@ -213,7 +203,6 @@ func (s *Service) preview(r routine, entities map[int]hass.Entity, code string, 
 	return b.String()
 }
 
-// when renders the schedule: "Mon 7 Dec, 22:30, repeats FREQ=... (then ...)".
 func (s *Service) when(r routine, now time.Time) string {
 	loc := r.location()
 	zone := ""
@@ -266,14 +255,11 @@ func (s *Service) load(ctx context.Context, q querier, id int64) (routine, error
 	return r, err
 }
 
-// ApproveInput are routine_approve's arguments.
 type ApproveInput struct {
 	ID   int64  `json:"id" jsonschema:"routine draft number"`
 	Code string `json:"code" jsonschema:"the four-letter approval code exactly as the user wrote it"`
 }
 
-// Approve activates a draft when the code matches. Wrong codes count; after
-// MaxApprovalAttempts the draft is discarded.
 func (s *Service) Approve(ctx context.Context, in ApproveInput) (string, error) {
 	now := s.Now()
 	var result string
@@ -339,7 +325,6 @@ func (s *Service) Approve(ctx context.Context, in ApproveInput) (string, error) 
 	return result, refusal
 }
 
-// Cancel stops a routine or discards a draft. A run in progress finishes.
 func (s *Service) Cancel(ctx context.Context, id int64) (string, error) {
 	r, err := s.load(ctx, s.Pool, id)
 	if err != nil {
@@ -357,7 +342,6 @@ func (s *Service) Cancel(ctx context.Context, id int64) (string, error) {
 	return fmt.Sprintf("Cancelled routine #%d %q; it will not run again.", r.ID, r.Title), nil
 }
 
-// List describes active routines and pending drafts with their last run.
 func (s *Service) List(ctx context.Context) (string, error) {
 	now := s.Now()
 	rows, err := s.Pool.Query(ctx, `select `+columns+` from schedules
@@ -404,7 +388,6 @@ func (s *Service) lastRun(ctx context.Context, id int64, loc *time.Location, now
 	return recur.Format(started, loc, now) + ", " + state, true, nil
 }
 
-// describe renders a routine for tool results.
 func (s *Service) describe(r routine, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Routine #%d %q", r.ID, r.Title)

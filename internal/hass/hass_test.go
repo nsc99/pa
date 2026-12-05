@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// The format GetLiveContext returns in HA 2026.11 (homeassistant/llm.py):
-// JSON {"result": header + "\n" + yaml_util.dump(list of entity dicts)}.
 const liveContext = "Live Context: An overview of the areas and the devices in this smart home:\n" +
 	"- names: Ceiling, Living room light\n  domain: light\n  state: 'on'\n  areas: Living Room\n  attributes:\n    brightness_pct: '40'\n" +
 	"- names: Outdoor temperature\n  domain: sensor\n  state: '4.5'\n  attributes:\n    unit_of_measurement: °C\n"

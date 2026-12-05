@@ -16,33 +16,23 @@ import (
 )
 
 const (
-	// SkipAfter: an occurrence this late (after downtime) is skipped with a
-	// message instead of run; a run that cannot continue within this time
-	// after a restart is stopped.
 	SkipAfter = 30 * time.Minute
-	// callTimeout bounds one Home Assistant call. Calls are not cancelled on
-	// shutdown, so their result is recorded.
+
 	callTimeout     = 20 * time.Second
 	maxStartPerTick = 100
 	maxResult       = 500
 )
 
-// entry is one element of routine_runs.step_results, written before the
-// step's effect (status started) and after it.
 type entry struct {
-	Step       int        `json:"step"`   // 1-based
-	Status     string     `json:"status"` // started, ok, failed, unmet
+	Step       int        `json:"step"`
+	Status     string     `json:"status"`
 	StartedAt  time.Time  `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
-	Until      *time.Time `json:"until,omitempty"` // wait: when it ends
+	Until      *time.Time `json:"until,omitempty"`
 	Result     string     `json:"result,omitempty"`
 	Error      string     `json:"error,omitempty"`
 }
 
-// FireDue is the scheduler job: it starts runs for approved routines that
-// are due (or skips them when more than SkipAfter late) and executes every
-// unfinished run that is not already executing in this process, which
-// resumes runs interrupted by a restart.
 func (s *Service) FireDue(ctx context.Context, now time.Time) error {
 	queued := false
 	for range maxStartPerTick {
@@ -72,8 +62,6 @@ func (s *Service) FireDue(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-// startOne turns one due occurrence into a routine_runs row and advances
-// next_at in the same transaction.
 func (s *Service) startOne(ctx context.Context, now time.Time) (found, skipped bool, err error) {
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		r, err := scan(tx.QueryRow(ctx, `select `+columns+` from schedules
@@ -118,7 +106,6 @@ func (s *Service) startOne(ctx context.Context, now time.Time) (found, skipped b
 	return found, skipped, err
 }
 
-// launch executes a run in the background unless it already executes.
 func (s *Service) launch(ctx context.Context, id int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -141,11 +128,8 @@ func (s *Service) launch(ctx context.Context, id int64) {
 	})
 }
 
-// Wait blocks until all runs started by this process have returned. Runs
-// return when their context ends (in a wait or between steps).
 func (s *Service) Wait() { s.wg.Wait() }
 
-// run is the state of one execution.
 type run struct {
 	id      int64
 	r       routine
@@ -153,8 +137,6 @@ type run struct {
 	entries []entry
 }
 
-// store writes a context that survives shutdown, so a step's result is
-// recorded even when the process is stopping.
 func store(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 }
@@ -168,7 +150,7 @@ func (s *Service) execute(ctx context.Context, id int64) error {
 	err := s.Pool.QueryRow(ctx, `select schedule_id, due_at, started_at, step_results from routine_runs where id = $1 and finished_at is null`,
 		id).Scan(&scheduleID, &dueAt, &startedAt, &results)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // finished meanwhile
+		return nil
 	}
 	if err != nil {
 		return err
@@ -185,7 +167,7 @@ func (s *Service) execute(ctx context.Context, id int64) error {
 	}
 	steps := run.r.Plan.Steps
 	next := len(run.entries)
-	// when the next action was supposed to happen
+
 	expected := run.dueAt
 	if next > 0 {
 		last := run.entries[next-1]
@@ -200,7 +182,7 @@ func (s *Service) execute(ctx context.Context, id int64) error {
 			return s.finish(ctx, &run, "interrupted", fmt.Sprintf(
 				"assistant-tools restarted during step %d (%s), so its outcome is unknown. The remaining steps did not run.",
 				last.Step, steps[last.Step-1]))
-		default: // a wait or condition: run it again
+		default:
 			next--
 			if last.Until != nil {
 				expected = *last.Until
@@ -214,7 +196,6 @@ func (s *Service) execute(ctx context.Context, id int64) error {
 			"assistant-tools could not continue it within %s; steps %d to %d did not run.", formatDuration(SkipAfter), next+1, len(steps)))
 	}
 
-	// Steps recorded before a restart count as if they ran now.
 	hadErrors := false
 	for _, e := range run.entries[:next] {
 		switch e.Status {
@@ -229,7 +210,7 @@ func (s *Service) execute(ctx context.Context, id int64) error {
 	}
 	for i := next; i < len(steps); i++ {
 		if ctx.Err() != nil {
-			return nil // resumed by the next process
+			return nil
 		}
 		var resume *entry
 		if i < len(run.entries) {
@@ -240,7 +221,7 @@ func (s *Service) execute(ctx context.Context, id int64) error {
 			return err
 		}
 		if e == nil {
-			return nil // interrupted by shutdown during a wait
+			return nil
 		}
 		switch e.Status {
 		case "unmet":
@@ -262,8 +243,6 @@ func outcome(hadErrors bool) string {
 	return "ok"
 }
 
-// step runs steps[i] and records it. It returns nil without error when ctx
-// ended during a wait; the wait resumes in the next process.
 func (s *Service) step(ctx context.Context, run *run, i int, resume *entry) (*entry, error) {
 	st := run.r.Plan.Steps[i]
 	now := s.Now()
@@ -318,7 +297,7 @@ func (s *Service) step(ctx context.Context, run *run, i int, resume *entry) (*en
 			e.Status = "unmet"
 		}
 
-	default: // Home Assistant tool
+	default:
 		if err := s.save(ctx, run, i, e, nil); err != nil {
 			return nil, err
 		}
@@ -359,8 +338,6 @@ func (s *Service) finished(e *entry) {
 	e.FinishedAt = &t
 }
 
-// save sets entry i and writes all entries, together with extra (e.g. an
-// outbox row) in one transaction.
 func (s *Service) save(ctx context.Context, run *run, i int, e entry, extra func(pgx.Tx) error) error {
 	entries := append(run.entries[:i:i], e)
 	raw, err := json.Marshal(entries)
@@ -384,8 +361,6 @@ func (s *Service) save(ctx context.Context, run *run, i int, e entry, extra func
 	return err
 }
 
-// finish records the outcome; a reason is sent to the user as a message
-// (failed or interrupted runs).
 func (s *Service) finish(ctx context.Context, run *run, outcome, reason string) error {
 	ctx, cancel := store(ctx)
 	defer cancel()

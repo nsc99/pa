@@ -8,12 +8,10 @@ import (
 	"github.com/nsc99/pa/internal/mcpx"
 )
 
-// IDInput identifies one routine.
 type IDInput struct {
 	ID int64 `json:"id" jsonschema:"routine number"`
 }
 
-// AddTools registers routine_draft, routine_approve, routine_list and routine_cancel.
 func (s *Service) AddTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "routine_draft",

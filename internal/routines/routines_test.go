@@ -30,13 +30,11 @@ type haCall struct {
 	Args map[string]any
 }
 
-// fakeHA mimics Home Assistant's /api/mcp/assist: tool names, input schemas
-// and reply formats as in HA 2026.11.
 type fakeHA struct {
 	mu      sync.Mutex
 	calls   []haCall
-	states  map[string]string // entity name -> state
-	fail    map[string]string // tool -> error text
+	states  map[string]string
+	fail    map[string]string
 	authBad int
 }
 
@@ -157,7 +155,7 @@ func newEnv(t *testing.T) *env {
 		StepFailures: prometheus.NewCounter(prometheus.CounterOpts{Name: "steps"}),
 		RunsFailed:   prometheus.NewCounter(prometheus.CounterOpts{Name: "runs"}),
 	}
-	// Waits advance the fake clock instead of sleeping.
+
 	e.svc.Sleep = func(ctx context.Context, d time.Duration) error {
 		e.slept = append(e.slept, d)
 		e.clock.Set(e.clock.Now().Add(d))
@@ -178,7 +176,6 @@ func (e *env) outbox(t *testing.T) []string {
 
 var codeRE = regexp.MustCompile(`approve (\d+) ([A-Z]{4})$`)
 
-// draftApproved drafts and approves a routine at 22:30 today.
 func (e *env) draftApproved(t *testing.T, in DraftInput) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -290,7 +287,7 @@ func TestDraftSendsCodeOnlyToTelegram(t *testing.T) {
 			t.Errorf("preview lacks %q:\n%s", want, preview)
 		}
 	}
-	// A draft never runs.
+
 	e.fire(t, time.Date(2026, 12, 7, 22, 30, 5, 0, e.loc))
 	if calls := e.ha.toolCalls(); len(calls) != 0 {
 		t.Fatalf("unapproved draft ran: %v", calls)
@@ -324,7 +321,6 @@ func TestApprove(t *testing.T) {
 		t.Fatalf("second approve: %v", err)
 	}
 
-	// Five wrong codes discard a draft.
 	if _, err := e.svc.Draft(ctx, in); err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +339,6 @@ func TestApprove(t *testing.T) {
 		t.Fatalf("right code after discard: %v", err)
 	}
 
-	// A new version replaces the old one only once approved.
 	in.Replaces = 1
 	in.Title = "Evening v2"
 	e.draftApproved(t, in)
@@ -451,7 +446,7 @@ func TestLateRoutineIsSkipped(t *testing.T) {
 	e := newEnv(t)
 	id := e.draftApproved(t, DraftInput{RRule: "FREQ=DAILY", OnError: "stop", Steps: []Step{{Tool: "intent__HassTurnOff", Args: map[string]any{"name": "x"}}}})
 	sent := len(e.outbox(t))
-	e.fire(t, time.Date(2026, 12, 7, 23, 1, 0, 0, e.loc)) // 31 min late
+	e.fire(t, time.Date(2026, 12, 7, 23, 1, 0, 0, e.loc))
 	if calls := e.ha.toolCalls(); len(calls) != 0 {
 		t.Fatalf("late routine ran: %v", calls)
 	}
@@ -464,14 +459,13 @@ func TestLateRoutineIsSkipped(t *testing.T) {
 	if !next.Equal(time.Date(2026, 12, 8, 22, 30, 0, 0, e.loc)) || testutil.ToFloat64(e.svc.RunsFailed) != 1 {
 		t.Fatalf("next_at %v, runs failed %v", next, testutil.ToFloat64(e.svc.RunsFailed))
 	}
-	// 29 minutes late still runs.
+
 	e.fire(t, time.Date(2026, 12, 8, 22, 59, 0, 0, e.loc))
 	if calls := e.ha.toolCalls(); len(calls) != 1 {
 		t.Fatalf("calls %v", calls)
 	}
 }
 
-// insertRun stores a run as a crashed process left it.
 func (e *env) insertRun(t *testing.T, id int64, due time.Time, results []entry) {
 	t.Helper()
 	raw, _ := json.Marshal(results)
@@ -534,7 +528,6 @@ func TestRecoveryAfterRestart(t *testing.T) {
 	})
 }
 
-// Shutdown during a wait leaves the run open; the next process resumes it.
 func TestShutdownDuringWait(t *testing.T) {
 	e := newEnv(t)
 	e.draftApproved(t, DraftInput{OnError: "stop", Steps: []Step{{Wait: "5m"}, {Message: "later"}}})

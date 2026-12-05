@@ -16,13 +16,10 @@ import (
 const (
 	maxSteps   = 20
 	maxMessage = 1000
-	// MaxWait bounds the waits of one routine, so a run ends well before a
-	// daily routine is due again.
+
 	MaxWait = 2 * time.Hour
 )
 
-// Step is one step of a routine. Exactly one of Tool, Wait, OnlyIf and
-// Message is set.
 type Step struct {
 	Tool    string         `json:"tool,omitempty" jsonschema:"a Home Assistant tool to call, by its exact name in Home Assistant's tool list, e.g. intent__HassTurnOff"`
 	Args    map[string]any `json:"args,omitempty" jsonschema:"arguments for tool, matching its input schema"`
@@ -31,7 +28,6 @@ type Step struct {
 	Message string         `json:"message,omitempty" jsonschema:"send this text to the user on Telegram"`
 }
 
-// Condition compares an exposed entity's current state.
 type Condition struct {
 	Name  string   `json:"name" jsonschema:"entity name or alias as Home Assistant shows it"`
 	Area  string   `json:"area,omitempty" jsonschema:"area name, needed when several entities share the name"`
@@ -40,10 +36,9 @@ type Condition struct {
 	Below *float64 `json:"below,omitempty" jsonschema:"numeric state must be less than this"`
 }
 
-// Plan is what schedules.steps stores for a routine.
 type Plan struct {
 	Steps   []Step `json:"steps"`
-	OnError string `json:"on_error"` // continue | stop
+	OnError string `json:"on_error"`
 }
 
 type kind int
@@ -73,7 +68,6 @@ func (st Step) waitDuration() time.Duration {
 	return d
 }
 
-// check validates the plan without Home Assistant and normalises it.
 func (p *Plan) check() error {
 	switch p.OnError {
 	case "continue", "stop":
@@ -136,9 +130,6 @@ func (p *Plan) check() error {
 	return nil
 }
 
-// checkHA validates tool steps against Home Assistant's current tool list
-// and resolves conditions to one entity. It returns the current state of
-// each condition's entity for the preview, indexed by step.
 func checkHA(ctx context.Context, ha *hass.Client, p Plan) (map[int]hass.Entity, error) {
 	tools, err := ha.Tools(ctx)
 	if err != nil {
@@ -178,7 +169,6 @@ func checkHA(ctx context.Context, ha *hass.Client, p Plan) (map[int]hass.Entity,
 	return entities, errors.Join(errs...)
 }
 
-// met evaluates a condition against an entity's state.
 func (c *Condition) met(state string) (bool, error) {
 	if c.State != "" {
 		return strings.EqualFold(strings.TrimSpace(state), c.State), nil
@@ -196,7 +186,6 @@ func (c *Condition) met(state string) (bool, error) {
 	return true, nil
 }
 
-// String renders the step for previews, lists and error messages.
 func (st Step) String() string {
 	switch st.kind() {
 	case kindWait:
@@ -232,7 +221,6 @@ func (c *Condition) String() string {
 	return name + " " + strings.Join(parts, " and ")
 }
 
-// formatDuration renders 30m, 1h, 1h30m instead of 30m0s, 1h0m0s, 1h30m0s.
 func formatDuration(d time.Duration) string {
 	s := d.String()
 	if strings.HasSuffix(s, "m0s") {

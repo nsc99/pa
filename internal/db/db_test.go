@@ -12,7 +12,7 @@ import (
 func TestMain(m *testing.M) { dbtest.Main(m) }
 
 func TestMigrateIsIdempotent(t *testing.T) {
-	pool := dbtest.New(t) // already migrated once
+	pool := dbtest.New(t)
 	ctx := context.Background()
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)

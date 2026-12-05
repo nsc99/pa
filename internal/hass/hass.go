@@ -1,8 +1,3 @@
-// Package hass is the client for Home Assistant's MCP server
-// (/api/mcp/assist). Routines call its tools without the model.
-//
-// The entities exposed to voice assistants in Home Assistant are the
-// permission list: this client can call only the tools that server offers.
 package hass
 
 import (
@@ -20,18 +15,14 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// LiveContextTool is the read-only tool that reports entity states.
 const LiveContextTool = "homeassistant__GetLiveContext"
 
-// Client opens one short MCP session per operation. Home Assistant's MCP
-// server keeps no state between requests, so nothing is lost by that.
 type Client struct {
 	URL   string
 	Token string
 	HTTP  *http.Client
 }
 
-// New returns a client with a request timeout.
 func New(url, token string) *Client {
 	return &Client{URL: url, Token: token, HTTP: &http.Client{Timeout: 30 * time.Second}}
 }
@@ -62,7 +53,7 @@ func (c *Client) connect(ctx context.Context) (*mcp.ClientSession, error) {
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             c.URL,
 		HTTPClient:           &httpClient,
-		MaxRetries:           -1, // a retried POST could switch a light twice
+		MaxRetries:           -1,
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
@@ -71,8 +62,6 @@ func (c *Client) connect(ctx context.Context) (*mcp.ClientSession, error) {
 	return session, nil
 }
 
-// unwrap drops *url.Error's request URL from messages; the URL holds no
-// secret today, but errors end up in Telegram messages and logs.
 func unwrap(err error) error {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
@@ -81,19 +70,17 @@ func unwrap(err error) error {
 	return err
 }
 
-// Tool is one Home Assistant tool with its compiled argument schema.
 type Tool struct {
 	Name        string
 	Description string
 	schema      *jsonschema.Resolved
 }
 
-// Validate checks args against the tool's input schema.
 func (t *Tool) Validate(args map[string]any) error {
 	if args == nil {
 		args = map[string]any{}
 	}
-	// Round-trip through JSON so numbers and nested values have JSON types.
+
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return err
@@ -108,7 +95,6 @@ func (t *Tool) Validate(args map[string]any) error {
 	return nil
 }
 
-// Tools lists the tools Home Assistant currently offers, by name.
 func (c *Client) Tools(ctx context.Context) (map[string]*Tool, error) {
 	session, err := c.connect(ctx)
 	if err != nil {
@@ -137,14 +123,11 @@ func (c *Client) Tools(ctx context.Context) (map[string]*Tool, error) {
 	return tools, nil
 }
 
-// Result is a tool's answer. Failed is set when Home Assistant reports an
-// error, either as an MCP tool error or inside an intent response.
 type Result struct {
 	Text   string
 	Failed bool
 }
 
-// Call runs one tool.
 func (c *Client) Call(ctx context.Context, name string, args map[string]any) (Result, error) {
 	session, err := c.connect(ctx)
 	if err != nil {
@@ -165,8 +148,6 @@ func (c *Client) Call(ctx context.Context, name string, args map[string]any) (Re
 	return Result{Text: text, Failed: res.IsError || intentFailed(text)}, nil
 }
 
-// intentFailed reads an intent response ({"response_type": ..., "data":
-// {"failed": [...]}}): HA answers some failures without an MCP error.
 func intentFailed(text string) bool {
 	var reply struct {
 		ResponseType string `json:"response_type"`
@@ -180,7 +161,6 @@ func intentFailed(text string) bool {
 	return reply.ResponseType == "error" || len(reply.Data.Failed) > 0
 }
 
-// Entity is one entry of GetLiveContext's overview.
 type Entity struct {
 	Names  string `yaml:"names"`
 	Domain string `yaml:"domain"`
@@ -195,8 +175,6 @@ func (e Entity) String() string {
 	return fmt.Sprintf("%s (%s in %s)", e.Names, e.Domain, e.Areas)
 }
 
-// Lookup returns the one exposed entity that matches name (and area, if
-// given). Zero or several matches are an error that names the candidates.
 func (c *Client) Lookup(ctx context.Context, name, area string) (Entity, error) {
 	args := map[string]any{"name": name}
 	if area != "" {
@@ -227,8 +205,6 @@ func (c *Client) Lookup(ctx context.Context, name, area string) (Entity, error) 
 	}
 }
 
-// ParseLiveContext reads GetLiveContext's result: JSON {"result": "<header
-// line>\n<YAML list of entities>"}.
 func ParseLiveContext(text string) ([]Entity, error) {
 	var reply struct {
 		Result string `json:"result"`
@@ -244,7 +220,6 @@ func ParseLiveContext(text string) ([]Entity, error) {
 	return entities, nil
 }
 
-// ErrorText extracts {"error": "..."} or returns the text as is.
 func ErrorText(text string) string {
 	var reply struct {
 		Error string `json:"error"`

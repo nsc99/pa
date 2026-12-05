@@ -9,7 +9,7 @@ so reminders keep working when the AI provider is down.
 
 | Listener | Path | What |
 |---|---|---|
-| `MCP_LISTEN` (default `127.0.0.1:8080`) | `/routines/mcp` | MCP (streamable HTTP, stateless, JSON responses): `reminder_*`, `todo_*` |
+| `MCP_LISTEN` (default `127.0.0.1:8080`) | `/routines/mcp` | MCP (streamable HTTP, stateless, JSON responses): `reminder_*`, `todo_*`, `routine_*` |
 | | `/status/mcp` | MCP, read-only status tools for checks (none yet) |
 | | `/healthz` | 200 when Postgres answers, else 503 |
 | `METRICS_LISTEN` (default `:9090`) | `/metrics` | Prometheus |
@@ -42,6 +42,27 @@ so reminders keep working when the AI provider is down.
 - `assistant_telegram_last_success_timestamp_seconds` moves when a message was delivered, or when `getMe` succeeded
   (about once a minute) while nothing was waiting; a stuck queue therefore lets it go stale.
 - `assistant_schedules_overdue` is computed from the database on every scrape, so a stuck scheduler shows up.
+
+### Routines
+
+- Tools: `routine_draft`, `routine_approve`, `routine_list`, `routine_cancel`. Steps: a Home Assistant tool call
+  (`tool` + `args`, names as HA lists them, e.g. `intent__HassTurnOff`), `wait` (all waits together at most 2h),
+  `only_if` (`name`, optional `area`, `state` or `above`/`below`; unmet ends the run without error), `message`.
+  `on_error` is `continue` or `stop`. At most 20 steps, no loops, no variables.
+- `routine_draft` checks every tool against HA's current tool list and JSON schema and resolves each condition to one
+  entity through `homeassistant__GetLiveContext`. The preview with a 4-letter code goes straight to Telegram through
+  the outbox; the model gets only the draft number. `routine_approve` needs that code; 5 wrong codes discard the draft.
+  A draft with `replaces` deactivates the old version when it is approved.
+- The scheduler turns a due occurrence into a `routine_runs` row and advances `next_at` in one transaction; an
+  occurrence more than 30 min late is skipped with a message. Runs execute in the background. Each step is written to
+  `step_results` before (`started`) and after its effect. HA calls are not cancelled on shutdown (20 s timeout), so
+  their result is recorded.
+- After a restart: an HA call recorded as `started` without a result is not repeated; the run stops with a message.
+  A wait resumes until its stored end. A run that cannot continue within 30 min is stopped with a message.
+- A failed step sends the step and the error; `assistant_routine_step_failures_total` counts it.
+  `assistant_runs_failed_total` counts skipped, stopped and interrupted runs.
+- The HA client opens one MCP session per operation, without the standalone SSE stream and without retries (a retried
+  POST could switch a device twice).
 
 ### Extending
 
