@@ -178,12 +178,36 @@ func TestMissedDuringDowntimeFiresOnceMarkedLate(t *testing.T) {
 	expect(t, f.fire(), "⏰ Water plants (#"+itoa(daily)+")")
 }
 
-func TestDoneSkipsNextOccurrenceOfRepeatingReminder(t *testing.T) {
+// Regression: "done" after a fire must not drop the next occurrence.
+func TestDoneAfterFireKeepsNextOccurrence(t *testing.T) {
+	f := newFixture(t, "2026-12-05T07:00")
+	ctx := context.Background()
+	_, id := f.create(CreateInput{Title: "Pills", At: "2026-12-05T08:00", RRule: "FREQ=DAILY", NagEvery: "30m"})
+	f.set("2026-12-05T08:00")
+	expect(t, f.fire(), "⏰ Pills (#"+itoa(id)+")")
+	for range 2 { // a second done must not skip either
+		out, err := f.svc.Done(ctx, id)
+		if err != nil || !strings.Contains(out, "Sun 6 Dec, 08:00") {
+			t.Fatalf("done: %q, %v", out, err)
+		}
+	}
+	f.set("2026-12-05T09:00")
+	expect(t, f.fire())
+	f.set("2026-12-06T08:00")
+	expect(t, f.fire(), "⏰ Pills (#"+itoa(id)+")")
+}
+
+func TestSkipNextIsExplicit(t *testing.T) {
 	f := newFixture(t, "2026-12-05T10:00") // Saturday
+	ctx := context.Background()
 	_, id := f.create(CreateInput{Title: "Weekly review", At: "2026-12-06T18:00", RRule: "FREQ=WEEKLY"})
-	out, err := f.svc.Done(context.Background(), id)
+	out, err := f.svc.Update(ctx, UpdateInput{ID: id, SkipNext: true})
 	if err != nil || !strings.Contains(out, "Skipped Sun 6 Dec, 18:00") || !strings.Contains(out, "Sun 13 Dec, 18:00") {
-		t.Fatalf("done: %q, %v", out, err)
+		t.Fatalf("skip: %q, %v", out, err)
+	}
+	_, once := f.create(CreateInput{Title: "x", At: "2026-12-07T18:00"})
+	if _, err := f.svc.Update(ctx, UpdateInput{ID: once, SkipNext: true}); err == nil {
+		t.Fatal("skip_next on a one-off accepted")
 	}
 }
 

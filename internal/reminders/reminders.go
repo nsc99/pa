@@ -248,6 +248,7 @@ type UpdateInput struct {
 	NagEvery    *string `json:"nag_every,omitempty" jsonschema:"new nag interval such as 30m; empty string stops nagging"`
 	TZ          *string `json:"tz,omitempty" jsonschema:"IANA time zone for at; only together with at"`
 	SnoozeUntil *string `json:"snooze_until,omitempty" jsonschema:"local date and time YYYY-MM-DDTHH:MM to remind again once, e.g. for 'in an hour' after a reminder fired; the regular schedule stays as it is"`
+	SkipNext    bool    `json:"skip_next,omitempty" jsonschema:"true skips the next occurrence of a repeating reminder, e.g. 'not tomorrow'; the series continues after it"`
 	Cancel      bool    `json:"cancel,omitempty" jsonschema:"true stops the reminder for good, including all future repeats"`
 }
 
@@ -322,6 +323,25 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (string, error) {
 			}
 			r.NextAt, r.RRule, r.TZ, r.Active = &next, stored, loc.String(), true
 		}
+		if in.SkipNext {
+			if in.At != nil || in.RRule != nil {
+				return errors.New("skip_next cannot be combined with at or rrule")
+			}
+			rule, err := r.rule()
+			if err != nil || rule == nil {
+				return fmt.Errorf("reminder #%d does not repeat; use at to move it or cancel to drop it", r.ID)
+			}
+			if r.NextAt == nil {
+				return fmt.Errorf("reminder #%d has no further occurrence to skip", r.ID)
+			}
+			skipped := *r.NextAt
+			r.NextAt = nil
+			if next := rule.Next(skipped, false); !next.IsZero() {
+				r.NextAt = &next
+			}
+			r.Active = r.NextAt != nil || r.NagAt != nil
+			result = fmt.Sprintf("Skipped %s. ", recur.Format(skipped, r.location(), now))
+		}
 		if in.SnoozeUntil != nil {
 			until, err := recur.ParseLocal(*in.SnoozeUntil, loc)
 			if err != nil {
@@ -332,14 +352,15 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (string, error) {
 			}
 			r.NagAt, r.Active = &until, true
 		}
-		result = "Updated " + s.describe(*r, now)
+		result += "Updated " + s.describe(*r, now)
 		return nil
 	})
 	return result, err
 }
 
-// Done acknowledges a reminder: it stops nagging; a one-off is finished; a
-// repeating reminder that is not nagging skips its next occurrence.
+// Done acknowledges a reminder: it stops nagging and a one-off is finished.
+// It never moves a repeating schedule: after a fire next_at already points at
+// the next occurrence. Skipping one is reminder_update skip_next.
 func (s *Service) Done(ctx context.Context, id int64) (string, error) {
 	now := s.Now()
 	var result string
@@ -347,29 +368,15 @@ func (s *Service) Done(ctx context.Context, id int64) (string, error) {
 		if !r.Active {
 			return fmt.Errorf("reminder #%d is already finished", r.ID)
 		}
-		rule, err := r.rule()
-		if err != nil {
-			rule = nil
-		}
-		switch {
-		case r.NagAt != nil:
-			r.NagAt = nil
-		case rule != nil && r.NextAt != nil:
-			skipped := *r.NextAt
-			next := rule.Next(skipped, false)
-			r.NextAt = nil
-			if !next.IsZero() {
-				r.NextAt = &next
-			}
-			result = fmt.Sprintf("Skipped %s. ", recur.Format(skipped, r.location(), now))
-		default:
+		r.NagAt = nil
+		if r.RRule == nil {
 			r.NextAt = nil
 		}
-		r.Active = r.NextAt != nil || r.NagAt != nil
+		r.Active = r.NextAt != nil
 		if !r.Active {
-			result += fmt.Sprintf("Done: #%d %q is finished.", r.ID, r.Title)
+			result = fmt.Sprintf("Done: #%d %q is finished.", r.ID, r.Title)
 		} else {
-			result += "Done for now: " + s.describe(*r, now)
+			result = "Acknowledged; schedule unchanged, next: " + s.describe(*r, now)
 		}
 		return nil
 	})
