@@ -49,7 +49,7 @@ so reminders keep working when the AI provider is down.
 - `assistant_schedules_overdue` is computed from the database on every scrape, so a stuck scheduler shows up.
 - `github_open_items` lists open issues and pull requests of `GITHUB_REPO` through the public API without a token
   (60 requests/hour per IP unauthenticated). Each item has number, kind (`issue`/`pr`), label names, opened date, age
-  in days and an author class: `owner`, `renovate` (`renovate[bot]`) or `other`. Titles and bodies are never read or
+  in days and an author class: `owner`, `renovate` (`renovate[bot]`) or `other`. Titles and bodies are never decoded or
   returned, and no other login is returned. More than 1000 open items is an error, not a truncated list.
 - `anki_activity` reads `ANKI_ACTIVITY_URL` (anker's `/activity`, default window 365 days) and returns today's reviews
   for `study_day`, the streak and the last 7 days. `stale` or `sync_ok: false` means the counts may be out of date; the

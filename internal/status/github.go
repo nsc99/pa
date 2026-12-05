@@ -4,10 +4,12 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -24,10 +26,17 @@ type GitHub struct {
 	Repo       string
 	OwnerLogin string
 	HTTP       *http.Client
+	Deadline   time.Duration
 }
 
 func NewGitHub(repo, ownerLogin string) *GitHub {
-	return &GitHub{BaseURL: "https://api.github.com", Repo: repo, OwnerLogin: ownerLogin, HTTP: &http.Client{Timeout: 15 * time.Second}}
+	return &GitHub{
+		BaseURL:    "https://api.github.com",
+		Repo:       repo,
+		OwnerLogin: ownerLogin,
+		HTTP:       &http.Client{Timeout: 15 * time.Second},
+		Deadline:   30 * time.Second,
+	}
 }
 
 type OpenItem struct {
@@ -56,12 +65,17 @@ type ghLabel struct {
 }
 
 func (g *GitHub) OpenItems(ctx context.Context, now time.Time) ([]OpenItem, error) {
+	ctx, cancel := context.WithTimeout(ctx, g.Deadline)
+	defer cancel()
 	items := []OpenItem{}
 	for page := 1; ; page++ {
 		if page > githubMaxPages {
 			return nil, fmt.Errorf("github issues: more than %d open items", githubMaxPages*githubPageSize)
 		}
 		batch, err := g.page(ctx, page)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("github issues: no complete answer within %s", g.Deadline)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -92,6 +106,10 @@ func (g *GitHub) page(ctx context.Context, page int) ([]ghItem, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		limited := resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests
+		if limited && resp.Header.Get("X-RateLimit-Remaining") == "0" {
+			return nil, rateLimited(resp.Header.Get("X-RateLimit-Reset"))
+		}
 		return nil, fmt.Errorf("github issues: HTTP %d", resp.StatusCode)
 	}
 	var batch []ghItem
@@ -99,6 +117,14 @@ func (g *GitHub) page(ctx context.Context, page int) ([]ghItem, error) {
 		return nil, fmt.Errorf("github issues: unreadable response: %w", err)
 	}
 	return batch, nil
+}
+
+func rateLimited(reset string) error {
+	unix, err := strconv.ParseInt(reset, 10, 64)
+	if err != nil {
+		return errors.New("github issues: rate limited")
+	}
+	return fmt.Errorf("github issues: rate limited until %s", time.Unix(unix, 0).UTC().Format(time.RFC3339))
 }
 
 func (it ghItem) open(now time.Time, ownerLogin string) OpenItem {

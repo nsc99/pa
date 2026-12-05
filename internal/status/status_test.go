@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -42,20 +43,40 @@ func ghIssueJSON(number int, login string, labels []string, pr bool, created tim
 }
 
 type fakeGitHub struct {
-	mu       sync.Mutex
-	pages    [][]map[string]any
-	requests []string
-	auth     []string
-	status   int
+	mu        sync.Mutex
+	pages     [][]map[string]any
+	requests  []string
+	auth      []string
+	status    int
+	resetUnix int64
+	delay     time.Duration
+}
+
+func (f *fakeGitHub) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.requests)
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.requests = append(f.requests, r.URL.Path+"?"+r.URL.RawQuery)
 	f.auth = append(f.auth, r.Header.Get("Authorization"))
-	if f.status != 0 {
-		w.WriteHeader(f.status)
+	status, resetUnix, delay, pages := f.status, f.resetUnix, f.delay, f.pages
+	f.mu.Unlock()
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if status != 0 {
+		if resetUnix != 0 {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetUnix, 10))
+		}
+		w.WriteHeader(status)
 		_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
 		return
 	}
@@ -66,8 +87,8 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	page := 1
 	fmt.Sscan(r.URL.Query().Get("page"), &page)
 	items := []map[string]any{}
-	if page-1 < len(f.pages) {
-		items = f.pages[page-1]
+	if page-1 < len(pages) {
+		items = pages[page-1]
 	}
 	_ = json.NewEncoder(w).Encode(items)
 }
@@ -86,11 +107,10 @@ func newService(t *testing.T, gh *fakeGitHub, anki http.Handler) *Service {
 	t.Cleanup(ghServer.Close)
 	ankiServer := httptest.NewServer(anki)
 	t.Cleanup(ankiServer.Close)
-	return &Service{
-		GitHub: &GitHub{BaseURL: ghServer.URL, Repo: "nsc99/lab", OwnerLogin: ownerLogin, HTTP: ghServer.Client()},
-		Anki:   &Anki{URL: ankiServer.URL + "/activity", HTTP: ankiServer.Client()},
-		Now:    func() time.Time { return now },
-	}
+	github := NewGitHub("nsc99/lab", ownerLogin)
+	github.BaseURL = ghServer.URL
+	ankiClient := NewAnki(ankiServer.URL + "/activity")
+	return &Service{GitHub: github, Anki: ankiClient, Now: func() time.Time { return now }}
 }
 
 func TestOpenItemsClassifiesAndNeverLeaksTitlesOrBodies(t *testing.T) {
@@ -158,8 +178,8 @@ func TestOpenItemsFailsInsteadOfTruncating(t *testing.T) {
 	if _, err := s.GitHub.OpenItems(context.Background(), now); err == nil || !strings.Contains(err.Error(), "more than 1000") {
 		t.Fatalf("err %v", err)
 	}
-	if len(gh.requests) != githubMaxPages {
-		t.Fatalf("%d requests, want %d", len(gh.requests), githubMaxPages)
+	if gh.count() != githubMaxPages {
+		t.Fatalf("%d requests, want %d", gh.count(), githubMaxPages)
 	}
 
 	gh = &fakeGitHub{status: http.StatusForbidden}
@@ -277,5 +297,67 @@ func TestToolsOverMCP(t *testing.T) {
 	}
 	if text := call("anki_activity"); !strings.Contains(text, `"reviews_today":0`) || !strings.Contains(text, `"study_day":"2026-12-05"`) {
 		t.Fatalf("anki_activity: %s", text)
+	}
+}
+
+func TestProductionClientsAreBounded(t *testing.T) {
+	g := NewGitHub("nsc99/lab", ownerLogin)
+	if g.BaseURL != "https://api.github.com" || g.HTTP.Timeout != 15*time.Second || g.Deadline != 30*time.Second {
+		t.Fatalf("github client %s %v %v", g.BaseURL, g.HTTP.Timeout, g.Deadline)
+	}
+	if a := NewAnki("https://example.invalid/activity"); a.HTTP.Timeout != 15*time.Second {
+		t.Fatalf("anki client timeout %v", a.HTTP.Timeout)
+	}
+}
+
+func TestGitHubOverallDeadlineAcrossPages(t *testing.T) {
+	var pages [][]map[string]any
+	for i := range githubMaxPages {
+		pages = append(pages, fullPage(i*githubPageSize+1))
+	}
+	gh := &fakeGitHub{pages: pages, delay: 80 * time.Millisecond}
+	s := newService(t, gh, nil)
+	s.GitHub.Deadline = 200 * time.Millisecond
+	start := time.Now()
+	_, err := s.GitHub.OpenItems(context.Background(), now)
+	if err == nil || err.Error() != "github issues: no complete answer within 200ms" {
+		t.Fatalf("err %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("took %v; the deadline must cover all pages", elapsed)
+	}
+	if gh.count() >= githubMaxPages {
+		t.Fatalf("%d requests were made after the deadline", gh.count())
+	}
+}
+
+func TestBlockingServersTimeOut(t *testing.T) {
+	gh := &fakeGitHub{delay: time.Hour}
+	s := newService(t, gh, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	s.GitHub.Deadline = 200 * time.Millisecond
+	if _, err := s.GitHub.OpenItems(context.Background(), now); err == nil || err.Error() != "github issues: no complete answer within 200ms" {
+		t.Fatalf("github err %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := s.Anki.Activity(ctx); err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Fatalf("anki err %v", err)
+	}
+}
+
+func TestGitHubRateLimitNamesTheReset(t *testing.T) {
+	reset := now.Add(time.Hour).Unix()
+	for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+		s := newService(t, &fakeGitHub{status: status, resetUnix: reset}, nil)
+		_, err := s.GitHub.OpenItems(context.Background(), now)
+		if err == nil || err.Error() != "github issues: rate limited until 2026-12-05T13:00:00Z" {
+			t.Fatalf("status %d: err %v", status, err)
+		}
+	}
+	s := newService(t, &fakeGitHub{status: http.StatusForbidden}, nil)
+	if _, err := s.GitHub.OpenItems(context.Background(), now); err == nil || err.Error() != "github issues: HTTP 403" {
+		t.Fatalf("403 without rate-limit headers: err %v", err)
 	}
 }
