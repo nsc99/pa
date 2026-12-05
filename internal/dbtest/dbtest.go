@@ -2,8 +2,7 @@
 //
 // A package that uses New must call Main from its TestMain. Main starts a
 // throwaway Postgres cluster (initdb in a temporary directory, Unix socket
-// only, no TCP) unless PA_TEST_DATABASE_URL names a server whose user may
-// create databases. Tests never skip for lack of a database: run them inside
+// only, no TCP). Tests never skip for lack of a database: run them inside
 // `nix develop`, which provides initdb and pg_ctl.
 package dbtest
 
@@ -33,10 +32,6 @@ func Main(m *testing.M) {
 }
 
 func run(m *testing.M) int {
-	if url := os.Getenv("PA_TEST_DATABASE_URL"); url != "" {
-		adminURL = url
-		return m.Run()
-	}
 	dir, err := socketDir()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "dbtest:", err)

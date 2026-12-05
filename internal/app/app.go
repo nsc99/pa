@@ -80,10 +80,12 @@ func (a *App) Handler() http.Handler {
 	return mux
 }
 
-// MetricsHandler serves /metrics (METRICS_LISTEN).
+// MetricsHandler serves /metrics and /healthz (METRICS_LISTEN). kubelet
+// probes this listener: MCP_LISTEN is loopback-only.
 func (a *App) MetricsHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", a.Metrics.Handler())
+	mux.HandleFunc("GET /healthz", a.healthz)
 	return mux
 }
 

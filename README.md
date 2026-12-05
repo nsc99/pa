@@ -13,6 +13,7 @@ so reminders keep working when the AI provider is down.
 | | `/status/mcp` | MCP, read-only status tools for checks (none yet) |
 | | `/healthz` | 200 when Postgres answers, else 503 |
 | `METRICS_LISTEN` (default `:9090`) | `/metrics` | Prometheus |
+| | `/healthz` | same check; the one kubelet probes (readiness), since `MCP_LISTEN` is loopback-only |
 
 ### Configuration
 
@@ -61,5 +62,3 @@ nix build                                    # binary; runs the tests and vet
 nix build .#container                        # Linux only: image assistant-tools:local, user 10001, no shell
 bash scripts/test-container.sh ./result      # Linux + Docker: smoke test of the image
 ```
-
-`PA_TEST_DATABASE_URL` points the tests at an existing server instead; its user must be allowed to create databases.
