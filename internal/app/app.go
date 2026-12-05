@@ -1,0 +1,138 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/nsc99/pa/internal/config"
+	"github.com/nsc99/pa/internal/mcpx"
+	"github.com/nsc99/pa/internal/metrics"
+	"github.com/nsc99/pa/internal/outbox"
+	"github.com/nsc99/pa/internal/reminders"
+	"github.com/nsc99/pa/internal/scheduler"
+	"github.com/nsc99/pa/internal/telegram"
+	"github.com/nsc99/pa/internal/todos"
+)
+
+const Version = "0.1.0"
+
+const routinesInstructions = "Reminders and todos of the user. Times are local wall-clock times YYYY-MM-DDTHH:MM in the " +
+	"user's home time zone unless tz is given. Reminder messages on Telegram end with (#id); when the user replies " +
+	"to one, use that id. Repeat the resolved dates from tool results to the user."
+
+const statusInstructions = "Read-only status tools for scheduled checks."
+
+type App struct {
+	Config    config.Config
+	Pool      *pgxpool.Pool
+	Metrics   *metrics.Metrics
+	Telegram  *telegram.Client
+	Sender    *outbox.Sender
+	Scheduler *scheduler.Scheduler
+	Routines  *mcpx.Endpoint
+	Status    *mcpx.Endpoint
+}
+
+func New(cfg config.Config, pool *pgxpool.Pool, tg *telegram.Client) *App {
+	m := metrics.New(pool)
+	sender := outbox.NewSender(pool, tg, cfg.TelegramUserID, func(t time.Time) {
+		m.TelegramLastSuccess.Set(float64(t.Unix()))
+	})
+	sender.OnFailed = m.OutboxFailed.Inc
+	rem := &reminders.Service{Pool: pool, DefaultLoc: cfg.DefaultLocation, Now: time.Now, Notify: sender.Notify}
+	todo := &todos.Service{Pool: pool, DefaultLoc: cfg.DefaultLocation, Now: time.Now}
+
+	routines := mcpx.NewEndpoint("/routines/mcp", "assistant-routines", Version, routinesInstructions)
+	rem.AddTools(routines.Server)
+	todo.AddTools(routines.Server)
+	status := mcpx.NewEndpoint("/status/mcp", "assistant-status", Version, statusInstructions)
+
+	return &App{
+		Config:    cfg,
+		Pool:      pool,
+		Metrics:   m,
+		Telegram:  tg,
+		Sender:    sender,
+		Scheduler: scheduler.New(scheduler.Job{Name: "reminders", Fire: rem.FireDue}),
+		Routines:  routines,
+		Status:    status,
+	}
+}
+
+func (a *App) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mcpx.Mount(mux, a.Routines, a.Status)
+	mux.HandleFunc("GET /healthz", a.healthz)
+	return mux
+}
+
+func (a *App) MetricsHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", a.Metrics.Handler())
+	mux.HandleFunc("GET /healthz", a.healthz)
+	return mux
+}
+
+func (a *App) healthz(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := a.Pool.Ping(ctx); err != nil {
+		http.Error(w, "database unreachable", http.StatusServiceUnavailable)
+		return
+	}
+	_, _ = w.Write([]byte("ok\n"))
+}
+
+func (a *App) Run(ctx context.Context) error {
+	mcpListener, err := net.Listen("tcp", a.Config.MCPListen)
+	if err != nil {
+		return err
+	}
+	metricsListener, err := net.Listen("tcp", a.Config.MetricsListen)
+	if err != nil {
+		mcpListener.Close()
+		return err
+	}
+	servers := []*http.Server{newServer(a.Handler()), newServer(a.MetricsHandler())}
+	failed := make(chan error, len(servers))
+	for i, l := range []net.Listener{mcpListener, metricsListener} {
+		go func() {
+			if err := servers[i].Serve(l); !errors.Is(err, http.ErrServerClosed) {
+				failed <- err
+			}
+		}()
+	}
+	slog.Info("assistant-tools listening", "mcp", mcpListener.Addr().String(), "metrics", metricsListener.Addr().String())
+
+	loopCtx, stopLoops := context.WithCancel(context.WithoutCancel(ctx))
+	var loops sync.WaitGroup
+	loops.Go(func() { a.Scheduler.Run(loopCtx) })
+	loops.Go(func() { a.Sender.Run(loopCtx) })
+
+	var runErr error
+	select {
+	case <-ctx.Done():
+	case runErr = <-failed:
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, s := range servers {
+		if err := s.Shutdown(shutdownCtx); err != nil && runErr == nil {
+			runErr = err
+		}
+	}
+	stopLoops()
+	loops.Wait()
+	return runErr
+}
+
+func newServer(h http.Handler) *http.Server {
+	return &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second}
+}
