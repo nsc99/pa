@@ -1,4 +1,3 @@
-
 create table schedules (
   id          bigint generated always as identity primary key,
   kind        text not null check (kind in ('reminder', 'routine', 'check')),

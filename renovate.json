@@ -1,0 +1,88 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "enabledManagers": ["gomod", "github-actions", "nix", "custom.regex"],
+  "timezone": "Europe/Berlin",
+  "schedule": ["* 0-6 * * 1"],
+  "prConcurrentLimit": 3,
+  "semanticCommits": "enabled",
+  "semanticCommitType": "chore",
+  "semanticCommitScope": "deps",
+  "automerge": false,
+  "nix": {
+    "enabled": true,
+    "lockFileMaintenance": {
+      "enabled": true,
+      "schedule": ["* 0-6 * * 1"]
+    }
+  },
+  "gomod": {
+    "postUpdateOptions": ["gomodTidy"],
+    "constraintsFiltering": "strict"
+  },
+  "customManagers": [
+    {
+      "description": "Upstream image sources pinned to a release tag's commit, the tag in the version key",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>github-tags) depName=(?<depName>\\S+)\\n\\s*ref: (?<currentDigest>[0-9a-f]{40})\\n\\s*version: (?<currentValue>\\S+)"
+      ]
+    },
+    {
+      "description": "Upstream image sources pinned to a branch commit in the image workflow",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) branch=(?<currentValue>\\S+)\\n\\s*ref: (?<currentDigest>[0-9a-f]{40})\\n\\s*version: [0-9a-f]{40}"
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Keep module updates buildable with the Nix vendor pin",
+      "matchManagers": ["gomod"],
+      "matchDatasources": ["go"],
+      "prBodyNotes": [
+        "Update `flake.nix`'s `vendorHash` in this PR after changing `go.mod`/`go.sum`, then run `nix build`."
+      ]
+    },
+    {
+      "description": "Group routine Go module updates",
+      "matchManagers": ["gomod"],
+      "matchDatasources": ["go"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "Go modules",
+      "groupSlug": "go-modules"
+    },
+    {
+      "description": "The Go toolchain is supplied by pinned nixpkgs",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["golang", "toolchain"],
+      "enabled": false
+    },
+    {
+      "description": "Group routine updates while retaining Action SHA pins",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "GitHub Actions",
+      "groupSlug": "github-actions"
+    },
+    {
+      "description": "Upstream images change runtime behaviour; review each bump on its own",
+      "matchManagers": ["custom.regex"],
+      "groupName": null,
+      "prBodyNotes": [
+        "Re-read the upstream changes before merging. For cronometer-mcp, check that every name in lab's `CRONOMETER_MCP_TOOLS` still exists: an unknown name stops the server."
+      ]
+    },
+    {
+      "description": "Review each major upgrade independently",
+      "matchUpdateTypes": ["major"],
+      "groupName": null
+    }
+  ]
+}
