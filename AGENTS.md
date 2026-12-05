@@ -23,6 +23,9 @@ The design lives in the plan doc linked from `~/repos/brain/lab/facts/nanobot-as
 - Do **not** add `Co-Authored-By` trailers or any other AI attribution to commits or PRs.
 - PRs are short: what changes, why, post-merge steps or risks.
 - Build the one solution that works for what is deployed. No fallbacks or compatibility paths for things not in use.
+- No comments at all: not in Go, Nix, shell, YAML, SQL or workflow files, not even doc comments. Explanations go in
+  the README, the PR description or the brain. Only machine-read lines stay: compiler directives (`//go:embed`,
+  `//go:build`) and `# renovate:` annotations.
 - This repo is **public**. Never put personal data (names, Telegram IDs, nutrition targets, prompts with personal
   details, domains) or real credentials in it, also not in tests or commit messages.
 
