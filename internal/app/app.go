@@ -19,6 +19,7 @@ import (
 	"github.com/nsc99/pa/internal/reminders"
 	"github.com/nsc99/pa/internal/routines"
 	"github.com/nsc99/pa/internal/scheduler"
+	"github.com/nsc99/pa/internal/status"
 	"github.com/nsc99/pa/internal/telegram"
 	"github.com/nsc99/pa/internal/todos"
 )
@@ -60,7 +61,12 @@ func New(cfg config.Config, pool *pgxpool.Pool, tg *telegram.Client) *App {
 	rem.AddTools(routinesEP.Server)
 	todo.AddTools(routinesEP.Server)
 	runner.AddTools(routinesEP.Server)
-	status := mcpx.NewEndpoint("/status/mcp", "assistant-status", Version, statusInstructions)
+	statusEP := mcpx.NewEndpoint("/status/mcp", "assistant-status", Version, statusInstructions)
+	(&status.Service{
+		GitHub: status.NewGitHub(cfg.GitHubRepo, cfg.GitHubOwnerLogin),
+		Anki:   status.NewAnki(cfg.AnkiActivityURL),
+		Now:    time.Now,
+	}).AddTools(statusEP.Server)
 
 	return &App{
 		Config:   cfg,
@@ -74,7 +80,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, tg *telegram.Client) *App {
 		),
 		Runner:   runner,
 		Routines: routinesEP,
-		Status:   status,
+		Status:   statusEP,
 	}
 }
 

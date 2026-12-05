@@ -149,6 +149,7 @@ func TestOverdueMetricAndHealth(t *testing.T) {
 	if body := get(t, server.URL+"/healthz"); body != "ok\n" {
 		t.Fatalf("healthz %q", body)
 	}
+
 	if _, err := a.Pool.Exec(ctx, `insert into schedules (kind, title, next_at) values ('reminder', 'x', now() - interval '10 minutes'),
 		('routine', 'unapproved', now() - interval '1 hour')`); err != nil {
 		t.Fatal(err)
@@ -173,12 +174,23 @@ func TestOverdueMetricAndHealth(t *testing.T) {
 	}
 }
 
-func TestStatusEndpointServesEmptyToolList(t *testing.T) {
+func TestStatusEndpointListsReadOnlyTools(t *testing.T) {
 	_, _, server := testApp(t)
 	session := connect(t, server.URL+"/status/mcp")
 	tools, err := session.ListTools(context.Background(), nil)
-	if err != nil || len(tools.Tools) != 0 {
-		t.Fatalf("tools %v, %v", tools, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range tools.Tools {
+		names = append(names, tool.Name)
+		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+			t.Errorf("%s is not marked read-only", tool.Name)
+		}
+	}
+	slices.Sort(names)
+	if want := []string{"anki_activity", "github_open_items"}; !slices.Equal(names, want) {
+		t.Fatalf("tools %v, want %v", names, want)
 	}
 }
 
