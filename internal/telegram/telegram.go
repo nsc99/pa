@@ -11,10 +11,10 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+	"unicode/utf16"
 )
 
-// MaxTextLength is Telegram's limit for a message text (in UTF-16 code units;
-// counting runes is close enough after truncating with a margin).
+// MaxTextLength is Telegram's limit for a message text, in UTF-16 code units.
 const MaxTextLength = 4096
 
 // Client calls the Bot API. Errors never contain the token.
@@ -107,12 +107,22 @@ func (c *Client) call(ctx context.Context, method string, params any, result any
 	return nil
 }
 
-// Truncate shortens text to fit one Telegram message.
+// Truncate shortens text to fit one Telegram message. Telegram counts UTF-16
+// code units, so a character outside the BMP (most emoji) counts twice.
 func Truncate(text string) string {
-	const limit = MaxTextLength - 96 // margin for characters outside the BMP
-	runes := []rune(text)
-	if len(runes) <= limit {
-		return text
+	units, cut := 0, -1
+	for i, r := range text {
+		n := utf16.RuneLen(r)
+		if n < 0 {
+			n = 1 // invalid UTF-8 is sent as U+FFFD
+		}
+		if units+n > MaxTextLength-1 && cut < 0 {
+			cut = i // room for "…" (one unit) is kept before this rune
+		}
+		units += n
+		if units > MaxTextLength {
+			return text[:cut] + "…"
+		}
 	}
-	return string(runes[:limit-1]) + "…"
+	return text
 }
