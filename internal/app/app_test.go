@@ -157,6 +157,9 @@ func TestOverdueMetricAndHealth(t *testing.T) {
 	}
 	metricsServer := httptest.NewServer(a.MetricsHandler())
 	defer metricsServer.Close()
+	if body := get(t, metricsServer.URL+"/healthz"); body != "ok\n" {
+		t.Fatalf("metrics listener healthz %q", body)
+	}
 	metrics := get(t, metricsServer.URL+"/metrics")
 	if !strings.Contains(metrics, "\nassistant_schedules_overdue 1\n") {
 		t.Fatalf("overdue metric wrong:\n%s", metrics)
