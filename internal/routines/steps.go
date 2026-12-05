@@ -16,6 +16,7 @@ import (
 const (
 	maxSteps   = 20
 	maxMessage = 1000
+	maxArgs    = 500
 
 	MaxWait = 2 * time.Hour
 )
@@ -96,6 +97,9 @@ func (p *Plan) check() error {
 		}
 		if st.Args != nil && st.Tool == "" {
 			return fmt.Errorf("step %d: args belong to a tool step", i+1)
+		}
+		if raw, err := json.Marshal(st.Args); err != nil || len(raw) > maxArgs {
+			return fmt.Errorf("step %d: args must be JSON of at most %d bytes", i+1, maxArgs)
 		}
 		switch st.kind() {
 		case kindWait:

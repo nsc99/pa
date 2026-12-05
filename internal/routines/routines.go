@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,6 +23,7 @@ import (
 
 const (
 	MaxApprovalAttempts = 5
+	MaxPreview          = 3800
 	maxTitle            = 200
 	codeLetters         = "ABCDEFGHJKLMNPQRSTUVWXYZ"
 )
@@ -166,7 +168,15 @@ func (s *Service) Draft(ctx context.Context, in DraftInput) (string, error) {
 		if err != nil {
 			return err
 		}
-		_, err = outbox.Enqueue(ctx, tx, s.preview(r, entities, code, now), fmt.Sprintf("schedule:%d", r.ID))
+		preview := s.preview(r, entities, now)
+		if n := utf16Len(preview); n > MaxPreview {
+			return fmt.Errorf("the preview of this routine is %d characters, Telegram shows at most %d; shorten the messages or use fewer steps", n, MaxPreview)
+		}
+		ref := fmt.Sprintf("schedule:%d", r.ID)
+		if _, err := outbox.Enqueue(ctx, tx, preview, ref); err != nil {
+			return err
+		}
+		_, err = outbox.Enqueue(ctx, tx, fmt.Sprintf("Code for routine #%d (type it, do not reply to this message): %s", r.ID, code), ref)
 		return err
 	})
 	if err != nil {
@@ -178,7 +188,11 @@ func (s *Service) Draft(ctx context.Context, in DraftInput) (string, error) {
 		r.ID, r.Title, r.ID), nil
 }
 
-func (s *Service) preview(r routine, entities map[int]hass.Entity, code string, now time.Time) string {
+func utf16Len(s string) int {
+	return len(utf16.Encode([]rune(s)))
+}
+
+func (s *Service) preview(r routine, entities map[int]hass.Entity, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "New routine #%d %q", r.ID, r.Title)
 	if r.Replaces != nil {
@@ -199,7 +213,7 @@ func (s *Service) preview(r routine, entities map[int]hass.Entity, code string, 
 	} else {
 		b.WriteString("If a step fails: stop.\n")
 	}
-	fmt.Fprintf(&b, "To approve, reply: approve %d %s", r.ID, code)
+	fmt.Fprintf(&b, "To approve, write: approve %d <code from the next message>", r.ID)
 	return b.String()
 }
 
@@ -284,7 +298,7 @@ func (s *Service) Approve(ctx context.Context, in ApproveInput) (string, error) 
 				refusal = fmt.Errorf("wrong code; routine draft #%d is discarded after %d wrong codes, draft it again", r.ID, r.Attempts)
 				_, err = tx.Exec(ctx, `update schedules set approval_attempts = $2, approval_code = null, active = false, next_at = null where id = $1`, r.ID, r.Attempts)
 			} else {
-				refusal = fmt.Errorf("wrong code for routine draft #%d; ask the user for the code in the draft message", r.ID)
+				refusal = fmt.Errorf("wrong code for routine draft #%d; ask the user to type the code from the code message", r.ID)
 				_, err = tx.Exec(ctx, `update schedules set approval_attempts = $2 where id = $1`, r.ID, r.Attempts)
 			}
 			return err
@@ -302,6 +316,25 @@ func (s *Service) Approve(ctx context.Context, in ApproveInput) (string, error) 
 			}
 			if r.NextAt == nil {
 				return fmt.Errorf("routine draft #%d has no future run left; draft it again with a new time", r.ID)
+			}
+		}
+		if r.Replaces != nil {
+			var oldActive bool
+			err := tx.QueryRow(ctx, `select active and approved_at is not null from schedules where id = $1 for update`, *r.Replaces).Scan(&oldActive)
+			if err != nil {
+				return err
+			}
+			if !oldActive {
+				var by *int64
+				if err := tx.QueryRow(ctx, `select max(id) from schedules where replaces = $1 and approved_at is not null`, *r.Replaces).Scan(&by); err != nil {
+					return err
+				}
+				refusal = fmt.Errorf("routine #%d is no longer active, so draft #%d cannot replace it; draft #%d is discarded", *r.Replaces, r.ID, r.ID)
+				if by != nil {
+					refusal = fmt.Errorf("routine #%d was already replaced by #%d, so draft #%d is discarded; draft again with replaces %d", *r.Replaces, *by, r.ID, *by)
+				}
+				_, err = tx.Exec(ctx, `update schedules set approval_code = null, active = false, next_at = null where id = $1`, r.ID)
+				return err
 			}
 		}
 		r.ApprovedAt, r.Code = &now, nil
@@ -326,20 +359,37 @@ func (s *Service) Approve(ctx context.Context, in ApproveInput) (string, error) 
 }
 
 func (s *Service) Cancel(ctx context.Context, id int64) (string, error) {
-	r, err := s.load(ctx, s.Pool, id)
-	if err != nil {
-		return "", err
-	}
-	if !r.Active {
-		return "", fmt.Errorf("routine #%d is already finished or cancelled", r.ID)
-	}
-	if _, err := s.Pool.Exec(ctx, `update schedules set active = false, next_at = null, approval_code = null where id = $1`, r.ID); err != nil {
-		return "", err
-	}
-	if r.ApprovedAt == nil {
-		return fmt.Sprintf("Discarded routine draft #%d %q.", r.ID, r.Title), nil
-	}
-	return fmt.Sprintf("Cancelled routine #%d %q; it will not run again.", r.ID, r.Title), nil
+	var result string
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		r, err := scan(tx.QueryRow(ctx, `select `+columns+` from schedules where id = $1 and kind = 'routine' for update`, id))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("there is no routine #%d", id)
+		}
+		if err != nil {
+			return err
+		}
+		stopped, err := tx.Exec(ctx, `update routine_runs set finished_at = $2, outcome = 'cancelled' where schedule_id = $1 and finished_at is null`, r.ID, s.Now())
+		if err != nil {
+			return err
+		}
+		if !r.Active && stopped.RowsAffected() == 0 {
+			return fmt.Errorf("routine #%d is already finished or cancelled", r.ID)
+		}
+		if _, err := tx.Exec(ctx, `update schedules set active = false, next_at = null, approval_code = null where id = $1`, r.ID); err != nil {
+			return err
+		}
+		switch {
+		case r.ApprovedAt == nil:
+			result = fmt.Sprintf("Discarded routine draft #%d %q.", r.ID, r.Title)
+		default:
+			result = fmt.Sprintf("Cancelled routine #%d %q; it will not run again.", r.ID, r.Title)
+		}
+		if stopped.RowsAffected() > 0 {
+			result += " The run in progress stops before its next step; a step already running finishes."
+		}
+		return nil
+	})
+	return result, err
 }
 
 func (s *Service) List(ctx context.Context) (string, error) {

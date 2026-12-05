@@ -174,7 +174,7 @@ func (e *env) outbox(t *testing.T) []string {
 	return texts
 }
 
-var codeRE = regexp.MustCompile(`approve (\d+) ([A-Z]{4})$`)
+var codeRE = regexp.MustCompile(`^Code for routine #(\d+) \(type it, do not reply to this message\): ([A-Z]{4})$`)
 
 func (e *env) draftApproved(t *testing.T, in DraftInput) int64 {
 	t.Helper()
@@ -266,13 +266,16 @@ func TestDraftSendsCodeOnlyToTelegram(t *testing.T) {
 		t.Fatal(err)
 	}
 	texts := e.outbox(t)
-	if len(texts) != 1 {
+	if len(texts) != 2 {
 		t.Fatalf("outbox %v", texts)
 	}
 	preview := texts[0]
-	m := codeRE.FindStringSubmatch(preview)
+	m := codeRE.FindStringSubmatch(texts[1])
 	if m == nil || strings.Contains(result, m[2]) || !strings.Contains(result, "Draft #1") {
-		t.Fatalf("result %q must name the draft but not the code; preview %q", result, preview)
+		t.Fatalf("result %q must name the draft but not the code; code message %q", result, texts[1])
+	}
+	if strings.Contains(preview, m[2]) || !strings.HasSuffix(preview, "To approve, write: approve 1 <code from the next message>") {
+		t.Fatalf("a reply to the preview must not carry the code: %q", preview)
 	}
 	for _, want := range []string{
 		`New routine #1 "Evening"`,
@@ -305,7 +308,7 @@ func TestApprove(t *testing.T) {
 	if _, err := e.svc.Draft(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	code := codeRE.FindStringSubmatch(e.outbox(t)[0])[2]
+	code := codeRE.FindStringSubmatch(e.outbox(t)[1])[2]
 	wrong := "ZZZZ"
 	if code == wrong {
 		wrong = "YYYY"
@@ -324,7 +327,7 @@ func TestApprove(t *testing.T) {
 	if _, err := e.svc.Draft(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	code = codeRE.FindStringSubmatch(e.outbox(t)[1])[2]
+	code = codeRE.FindStringSubmatch(e.outbox(t)[3])[2]
 	wrong = "ZZZZ"
 	if code == wrong {
 		wrong = "YYYY"
@@ -560,5 +563,83 @@ func TestConditionNumeric(t *testing.T) {
 	}
 	if _, err := c.met("unavailable"); err == nil {
 		t.Error("non-numeric state accepted")
+	}
+}
+
+func TestDraftSizeLimits(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	long := strings.Repeat("ü", 999)
+	in := DraftInput{Title: "Long", At: "2026-12-07T22:30", OnError: "stop", Steps: []Step{{Message: long}, {Message: long}, {Message: long}, {Message: long}}}
+	if _, err := e.svc.Draft(ctx, in); err == nil || !strings.Contains(err.Error(), "at most 3800") {
+		t.Fatalf("long preview: %v", err)
+	}
+	in.Steps = []Step{{Tool: "intent__HassTurnOff", Args: map[string]any{"name": strings.Repeat("x", 600)}}}
+	if _, err := e.svc.Draft(ctx, in); err == nil || !strings.Contains(err.Error(), "at most 500 bytes") {
+		t.Fatalf("large args: %v", err)
+	}
+	var drafts int
+	_ = e.pool.QueryRow(ctx, `select count(*) from schedules`).Scan(&drafts)
+	if texts := e.outbox(t); len(texts) != 0 || drafts != 0 {
+		t.Fatalf("rejected drafts left %d rows and messages %q", drafts, texts)
+	}
+}
+
+func TestCancelStopsRunInProgress(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	id := e.draftApproved(t, DraftInput{OnError: "stop", Steps: []Step{
+		{Wait: "1h"},
+		{Tool: "intent__HassTurnOff", Args: map[string]any{"name": "Lamp"}},
+	}})
+	var result string
+	e.svc.Sleep = func(ctx context.Context, d time.Duration) error {
+		var err error
+		if result, err = e.svc.Cancel(ctx, id); err != nil {
+			t.Error(err)
+		}
+		e.clock.Set(e.clock.Now().Add(d))
+		return nil
+	}
+	e.fire(t, time.Date(2026, 12, 7, 22, 30, 0, 0, e.loc))
+	if calls := e.ha.toolCalls(); len(calls) != 0 {
+		t.Fatalf("cancelled run still called HA: %v", calls)
+	}
+	var outcome string
+	var results []entry
+	_ = e.pool.QueryRow(ctx, `select outcome, step_results from routine_runs`).Scan(&outcome, &results)
+	if outcome != "cancelled" || len(results) != 1 || results[0].Status != "started" || !strings.Contains(result, "stops before its next step") {
+		t.Fatalf("outcome %s, results %+v, cancel %q", outcome, results, result)
+	}
+	if _, err := e.svc.Cancel(ctx, id); err == nil {
+		t.Fatal("second cancel accepted")
+	}
+}
+
+func TestApproveRefusesReplacingAReplacedRoutine(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	in := DraftInput{Title: "Evening", At: "2026-12-07T22:30", OnError: "stop", Steps: []Step{{Message: "hi"}}}
+	old := e.draftApproved(t, in)
+	in.Replaces = old
+	var codes []string
+	for range 2 {
+		if _, err := e.svc.Draft(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+		texts := e.outbox(t)
+		codes = append(codes, codeRE.FindStringSubmatch(texts[len(texts)-1])[2])
+	}
+	if _, err := e.svc.Approve(ctx, ApproveInput{ID: 2, Code: codes[0]}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.svc.Approve(ctx, ApproveInput{ID: 3, Code: codes[1]})
+	if err == nil || !strings.Contains(err.Error(), "routine #1 was already replaced by #2, so draft #3 is discarded") {
+		t.Fatalf("second replacement: %v", err)
+	}
+	var active int
+	_ = e.pool.QueryRow(ctx, `select count(*) from schedules where active`).Scan(&active)
+	if active != 1 {
+		t.Fatalf("%d active routines, want only #2", active)
 	}
 }

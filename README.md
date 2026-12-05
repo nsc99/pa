@@ -55,9 +55,19 @@ so reminders keep working when the AI provider is down.
   `only_if` (`name`, optional `area`, `state` or `above`/`below`; unmet ends the run without error), `message`.
   `on_error` is `continue` or `stop`. At most 20 steps, no loops, no variables.
 - `routine_draft` checks every tool against HA's current tool list and JSON schema and resolves each condition to one
-  entity through `homeassistant__GetLiveContext`. The preview with a 4-letter code goes straight to Telegram through
-  the outbox; the model gets only the draft number. `routine_approve` needs that code; 5 wrong codes discard the draft.
-  A draft with `replaces` deactivates the old version when it is approved.
+  entity through `homeassistant__GetLiveContext`. Each step's `args` are at most 500 bytes of JSON, and a draft whose
+  preview exceeds 3800 UTF-16 units is rejected, so Telegram never truncates it.
+- Two Telegram messages go out through the outbox in one transaction: the preview, ending in
+  `To approve, write: approve <id> <code from the next message>`, and a separate message with the 4-letter code
+  ("type it, do not reply to this message"). The model gets only the draft number. `routine_approve` needs that code;
+  5 wrong codes discard the draft.
+- Remaining risk: nanobot puts the text of a replied-to bot message into the model input. A reply to the preview
+  carries no code, but a reply to the code message hands the code to the model, which could then approve on its own.
+  Type the code; never use Reply on the code message.
+- A draft with `replaces` deactivates the old version when it is approved. If the old version is no longer active
+  (already replaced or cancelled), approval is refused and the draft is discarded.
+- `routine_cancel` stops future runs and ends a run in progress (`outcome` `cancelled`): the runner stops at its next
+  step boundary, including the end of a wait. A Home Assistant call already in flight finishes.
 - The scheduler turns a due occurrence into a `routine_runs` row and advances `next_at` in one transaction; an
   occurrence more than 30 min late is skipped with a message. Runs execute in the background. Each step is written to
   `step_results` before (`started`) and after its effect. HA calls are not cancelled on shutdown (20 s timeout), so
@@ -102,7 +112,7 @@ The sender picks them up on its next poll (within 5 s), in id order.
 | `schedules.nag_every`, `nag_at` | reminder: repeat interval until done, and the next repeat (cleared by done) |
 | `routine_runs.step_results` | one entry per step, written before the next step starts |
 | `schedules.approval_code`, `approval_attempts` | routine draft: code sent only to Telegram, and wrong tries so far (0002) |
-| `routine_runs.due_at`, `finished_at`, `outcome` | the occurrence a run is for; null `finished_at` while in progress; `ok`, `errors`, `failed`, `interrupted`, `skipped` (0002) |
+| `routine_runs.due_at`, `finished_at`, `outcome` | the occurrence a run is for; null `finished_at` while in progress; `ok`, `errors`, `failed`, `interrupted`, `skipped`, `cancelled` (0002) |
 | `outbox.ref` | what a message is about, e.g. `schedule:12` |
 | `outbox.failed_at`, `error` | Telegram rejected the row for good (400); delivery moved on |
 

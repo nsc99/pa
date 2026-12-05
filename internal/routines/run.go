@@ -23,6 +23,8 @@ const (
 	maxResult       = 500
 )
 
+var errCancelled = errors.New("routine run was cancelled")
+
 type entry struct {
 	Step       int        `json:"step"`
 	Status     string     `json:"status"`
@@ -122,7 +124,12 @@ func (s *Service) launch(ctx context.Context, id int64) {
 			delete(s.running, id)
 			s.mu.Unlock()
 		}()
-		if err := s.execute(ctx, id); err != nil && ctx.Err() == nil {
+		err := s.execute(ctx, id)
+		if errors.Is(err, errCancelled) {
+			slog.Info("routine run cancelled", "run_id", id)
+			return
+		}
+		if err != nil && ctx.Err() == nil {
 			slog.Error("routine run failed to record", "run_id", id, "error", err)
 		}
 	})
@@ -347,8 +354,12 @@ func (s *Service) save(ctx context.Context, run *run, i int, e entry, extra func
 	ctx, cancel := store(ctx)
 	defer cancel()
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `update routine_runs set step_results = $2 where id = $1`, run.id, raw); err != nil {
+		tag, err := tx.Exec(ctx, `update routine_runs set step_results = $2 where id = $1 and finished_at is null`, run.id, raw)
+		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errCancelled
 		}
 		if extra != nil {
 			return extra(tx)
@@ -365,14 +376,18 @@ func (s *Service) finish(ctx context.Context, run *run, outcome, reason string) 
 	ctx, cancel := store(ctx)
 	defer cancel()
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `update routine_runs set finished_at = $2, outcome = $3 where id = $1`, run.id, s.Now(), outcome); err != nil {
+		tag, err := tx.Exec(ctx, `update routine_runs set finished_at = $2, outcome = $3 where id = $1 and finished_at is null`, run.id, s.Now(), outcome)
+		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errCancelled
 		}
 		if reason == "" {
 			return nil
 		}
 		text := fmt.Sprintf("⚠️ Routine #%d %q stopped: %s", run.r.ID, run.r.Title, reason)
-		_, err := outbox.Enqueue(ctx, tx, text, fmt.Sprintf("schedule:%d", run.r.ID))
+		_, err = outbox.Enqueue(ctx, tx, text, fmt.Sprintf("schedule:%d", run.r.ID))
 		return err
 	})
 	if err != nil {
