@@ -10,7 +10,7 @@ so reminders keep working when the AI provider is down.
 | Listener | Path | What |
 |---|---|---|
 | `MCP_LISTEN` (default `127.0.0.1:8080`) | `/routines/mcp` | MCP (streamable HTTP, stateless, JSON responses): `reminder_*`, `todo_*` |
-| | `/status/mcp` | MCP, read-only status tools for checks (none yet) |
+| | `/status/mcp` | MCP, read-only: `github_open_items`, `anki_activity` |
 | | `/healthz` | 200 when Postgres answers, else 503 |
 | `METRICS_LISTEN` (default `:9090`) | `/metrics` | Prometheus |
 
@@ -41,6 +41,13 @@ so reminders keep working when the AI provider is down.
 - `assistant_telegram_last_success_timestamp_seconds` moves when a message was delivered, or when `getMe` succeeded
   (about once a minute) while nothing was waiting; a stuck queue therefore lets it go stale.
 - `assistant_schedules_overdue` is computed from the database on every scrape, so a stuck scheduler shows up.
+- `github_open_items` lists open issues and pull requests of `GITHUB_REPO` through the public API without a token
+  (60 requests/hour per IP unauthenticated). Each item has number, kind (`issue`/`pr`), label names, opened date, age
+  in days and an author class: `owner`, `renovate` (`renovate[bot]`) or `other`. Titles and bodies are never read or
+  returned, and no other login is returned. More than 1000 open items is an error, not a truncated list.
+- `anki_activity` reads `ANKI_ACTIVITY_URL` (anker's `/activity`, default window 365 days) and returns today's reviews
+  for `study_day`, the streak and the last 7 days. `stale` or `sync_ok: false` means the counts may be out of date; the
+  exporter answers 503 until it has a first snapshot.
 
 ### Extending
 

@@ -21,8 +21,6 @@ const ownerLogin = "owner-login"
 
 var now = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 
-// ghIssueJSON is an issue or pull request as GitHub returns it, with a title
-// and body that must never reach the output.
 func ghIssueJSON(number int, login string, labels []string, pr bool, created time.Time) map[string]any {
 	labelObjs := []map[string]any{}
 	for _, l := range labels {
@@ -43,14 +41,12 @@ func ghIssueJSON(number int, login string, labels []string, pr bool, created tim
 	return item
 }
 
-// fakeGitHub serves the issues endpoint in pages of pageSize and records the
-// requests it received.
 type fakeGitHub struct {
 	mu       sync.Mutex
 	pages    [][]map[string]any
 	requests []string
 	auth     []string
-	status   int // non-zero: answer every request with this status
+	status   int
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +72,6 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(items)
 }
 
-// fullPage returns 100 plain issues, so pagination continues.
 func fullPage(first int) []map[string]any {
 	page := make([]map[string]any, 0, githubPageSize)
 	for i := range githubPageSize {
@@ -102,9 +97,9 @@ func TestOpenItemsClassifiesAndNeverLeaksTitlesOrBodies(t *testing.T) {
 	first := []map[string]any{
 		ghIssueJSON(1, "renovate[bot]", []string{"dependencies"}, true, now.AddDate(0, 0, -3)),
 		ghIssueJSON(2, ownerLogin, []string{"bug", "high"}, false, time.Date(2026, 10, 13, 9, 0, 0, 0, time.UTC)),
-		ghIssueJSON(3, "Other-Person", nil, true, now.Add(time.Hour)), // created after now: age clamps to 0
+		ghIssueJSON(3, "Other-Person", nil, true, now.Add(time.Hour)),
 	}
-	// Full first page with the three above among them, then a short second page.
+
 	gh := &fakeGitHub{pages: [][]map[string]any{append(first, fullPage(4)[:githubPageSize-3]...), {ghIssueJSON(200, "someone-else", nil, false, now)}}}
 	s := newService(t, gh, nil)
 
@@ -130,7 +125,6 @@ func TestOpenItemsClassifiesAndNeverLeaksTitlesOrBodies(t *testing.T) {
 		t.Fatalf("pagination lost the second page: last item %+v", got)
 	}
 
-	// The tool output is what the model sees: no titles, bodies or foreign logins.
 	text, err := s.openItems(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +138,6 @@ func TestOpenItemsClassifiesAndNeverLeaksTitlesOrBodies(t *testing.T) {
 		t.Fatalf("count missing: %s", text[:min(len(text), 200)])
 	}
 
-	// Public API, no token, and the requests asked for open items only.
 	for i, auth := range gh.auth {
 		if auth != "" {
 			t.Fatalf("request %d sent Authorization", i)
@@ -253,7 +246,6 @@ func TestAnkiActivityErrorsAndStale(t *testing.T) {
 	}
 }
 
-// Both tools, called over MCP the way nanobot calls them.
 func TestToolsOverMCP(t *testing.T) {
 	gh := &fakeGitHub{pages: [][]map[string]any{{ghIssueJSON(7, "renovate[bot]", []string{"dependencies"}, true, now)}}}
 	anki := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

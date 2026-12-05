@@ -1,5 +1,3 @@
-// Package status holds the read-only tools of /status/mcp. Scheduled checks
-// use them to look at the outside world (GitHub, Anki); nothing here writes.
 package status
 
 import (
@@ -12,14 +10,12 @@ import (
 	"github.com/nsc99/pa/internal/mcpx"
 )
 
-// Service holds the clients behind the status tools.
 type Service struct {
 	GitHub *GitHub
 	Anki   *Anki
 	Now    func() time.Time
 }
 
-// AddTools registers github_open_items and anki_activity.
 func (s *Service) AddTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "github_open_items",

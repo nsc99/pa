@@ -78,8 +78,6 @@ func call(t *testing.T, s *mcp.ClientSession, name string, args map[string]any) 
 	return res.Content[0].(*mcp.TextContent).Text, res.IsError
 }
 
-// A reminder created through MCP fires through the scheduler and reaches
-// Telegram via the outbox, without any model involved.
 func TestReminderEndToEnd(t *testing.T) {
 	a, fake, server := testApp(t)
 	ctx := context.Background()
@@ -150,7 +148,7 @@ func TestOverdueMetricAndHealth(t *testing.T) {
 	if body := get(t, server.URL+"/healthz"); body != "ok\n" {
 		t.Fatalf("healthz %q", body)
 	}
-	// A reminder due 10 minutes ago that the scheduler has not fired.
+
 	if _, err := a.Pool.Exec(ctx, `insert into schedules (kind, title, next_at) values ('reminder', 'x', now() - interval '10 minutes'),
 		('routine', 'unapproved', now() - interval '1 hour')`); err != nil {
 		t.Fatal(err)

@@ -14,47 +14,37 @@ import (
 
 const (
 	githubPageSize = 100
-	// githubMaxPages bounds the work per check. More open items than this is
-	// an error, not a silently shortened list.
+
 	githubMaxPages = 10
 	renovateLogin  = "renovate[bot]"
 )
 
-// GitHub reads the open issues and pull requests of one public repository.
-// It sends no token: the repository is public and the rate limit is ample
-// for a weekly check.
 type GitHub struct {
-	BaseURL    string // https://api.github.com; tests point it at httptest
-	Repo       string // owner/name
+	BaseURL    string
+	Repo       string
 	OwnerLogin string
 	HTTP       *http.Client
 }
 
-// NewGitHub returns a client for the public GitHub API.
 func NewGitHub(repo, ownerLogin string) *GitHub {
 	return &GitHub{BaseURL: "https://api.github.com", Repo: repo, OwnerLogin: ownerLogin, HTTP: &http.Client{Timeout: 15 * time.Second}}
 }
 
-// OpenItem is what the model sees about one open issue or pull request.
-// Titles and bodies are deliberately absent: they are written by others, and
-// returning them would make them prompt input for the check.
 type OpenItem struct {
 	Number  int      `json:"number"`
-	Kind    string   `json:"kind"`   // issue or pr
-	Labels  []string `json:"labels"` // label names only
-	Opened  string   `json:"opened"` // UTC date
+	Kind    string   `json:"kind"`
+	Labels  []string `json:"labels"`
+	Opened  string   `json:"opened"`
 	AgeDays int      `json:"age_days"`
-	Author  string   `json:"author"` // owner, renovate or other; never the login
+	Author  string   `json:"author"`
 }
 
-// ghItem decodes only the fields OpenItem needs. Title and body are not
-// declared, so the JSON decoder drops them.
 type ghItem struct {
 	Number      int       `json:"number"`
 	CreatedAt   time.Time `json:"created_at"`
 	User        *ghUser   `json:"user"`
 	Labels      []ghLabel `json:"labels"`
-	PullRequest *struct{} `json:"pull_request"` // present on pull requests only
+	PullRequest *struct{} `json:"pull_request"`
 }
 
 type ghUser struct {
@@ -65,8 +55,6 @@ type ghLabel struct {
 	Name string `json:"name"`
 }
 
-// OpenItems returns every open issue and pull request, oldest number first.
-// now is the reference for the age.
 func (g *GitHub) OpenItems(ctx context.Context, now time.Time) ([]OpenItem, error) {
 	items := []OpenItem{}
 	for page := 1; ; page++ {
@@ -88,7 +76,6 @@ func (g *GitHub) OpenItems(ctx context.Context, now time.Time) ([]OpenItem, erro
 	return items, nil
 }
 
-// page fetches one page of the issues endpoint, which lists pull requests too.
 func (g *GitHub) page(ctx context.Context, page int) ([]ghItem, error) {
 	url := fmt.Sprintf("%s/repos/%s/issues?state=open&per_page=%d&page=%d", g.BaseURL, g.Repo, githubPageSize, page)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -134,8 +121,6 @@ func (it ghItem) open(now time.Time, ownerLogin string) OpenItem {
 	}
 }
 
-// authorClass reduces the author to a class. The login itself stays out of
-// the output: only the owner and Renovate are named.
 func authorClass(user *ghUser, ownerLogin string) string {
 	switch {
 	case user == nil:
