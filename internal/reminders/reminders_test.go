@@ -263,6 +263,23 @@ func TestOneOffFromOldSeriesStartsAtNextTime(t *testing.T) {
 	}
 }
 
+func TestInvalidStoredZoneFailsTheReminderVisibly(t *testing.T) {
+	f := newFixture(t, "2026-12-05T07:00")
+	ctx := context.Background()
+	_, id := f.create(CreateInput{Title: "Stretch", At: "2026-12-05T08:00", RRule: "FREQ=DAILY"})
+	if _, err := f.pool.Exec(ctx, `update schedules set tz = 'Mars/Olympus' where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := f.svc.Update(ctx, UpdateInput{ID: id, Title: ptr("x")}); err == nil || !strings.Contains(err.Error(), "invalid stored time zone") {
+		t.Fatalf("update with a broken zone: %q, %v", out, err)
+	}
+	f.set("2026-12-05T08:00")
+	expect(t, f.fire(), "⏰ Stretch (#"+itoa(id)+"). Its time zone is invalid, so it will not repeat; set a new time with tz.")
+	if r := f.state(id); r.Active {
+		t.Fatalf("reminder with a broken zone keeps repeating: %+v", r)
+	}
+}
+
 func TestInputValidation(t *testing.T) {
 	f := newFixture(t, "2026-12-05T10:00")
 	for _, in := range []CreateInput{
