@@ -56,7 +56,7 @@ mcp /routines/mcp '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | jq -e '[.re
 mcp /routines/mcp '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"reminder_create",
   "arguments":{"title":"Smoke test","at":"2099-01-01T09:00","rrule":"FREQ=DAILY"}}}' |
   jq -e '(.result.isError | not) and (.result.content[0].text | contains("Thu 1 Jan 2099, 09:00, repeats FREQ=DAILY"))' >/dev/null
-mcp /status/mcp '{"jsonrpc":"2.0","id":3,"method":"tools/list"}' | jq -e '.result.tools == []' >/dev/null
+mcp /status/mcp '{"jsonrpc":"2.0","id":3,"method":"tools/list"}' | jq -e '[.result.tools[].name] | sort == ["anki_activity","github_open_items"]' >/dev/null
 
 metrics=$(curl -fsS "http://127.0.0.1:$metrics_port/metrics")
 for series in 'assistant_schedules_overdue 0' 'assistant_routine_step_failures_total 0' 'assistant_runs_failed_total 0' \
