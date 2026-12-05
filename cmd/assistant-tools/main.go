@@ -1,5 +1,3 @@
-// Command assistant-tools serves the assistant's MCP tools and fires
-// reminders without the model. Configuration: see internal/config.
 package main
 
 import (

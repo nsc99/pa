@@ -19,7 +19,7 @@ func TestMain(m *testing.M) { dbtest.Main(m) }
 type fake struct {
 	mu        sync.Mutex
 	failSends int
-	reject    string // sendMessage bodies containing this get 400
+	reject    string
 	sent      []string
 	getMe     int
 }
@@ -77,7 +77,6 @@ func TestSenderDeliversInOrderAndRetries(t *testing.T) {
 		t.Fatal("empty message accepted")
 	}
 
-	// The first send fails: nothing is recorded, nothing is healthy.
 	if pending, err := s.Deliver(ctx); err == nil || !pending {
 		t.Fatalf("expected a failed delivery, got pending %v err %v", pending, err)
 	}
@@ -109,7 +108,7 @@ func TestSenderDeliversInOrderAndRetries(t *testing.T) {
 func TestIdleSenderChecksTelegramOnlyWhenQueueIsEmpty(t *testing.T) {
 	pool := dbtest.New(t)
 	ctx := context.Background()
-	tg := &fake{failSends: 1 << 30} // every send fails
+	tg := &fake{failSends: 1 << 30}
 	server := httptest.NewServer(tg)
 	defer server.Close()
 	var mu sync.Mutex
@@ -140,8 +139,6 @@ func TestIdleSenderChecksTelegramOnlyWhenQueueIsEmpty(t *testing.T) {
 	}
 }
 
-// A message Telegram rejects for good is marked failed and does not block
-// the messages queued after it.
 func TestRejectedMessageIsMarkedFailedAndDeliveryMovesOn(t *testing.T) {
 	pool := dbtest.New(t)
 	ctx := context.Background()
@@ -168,7 +165,6 @@ func TestRejectedMessageIsMarkedFailedAndDeliveryMovesOn(t *testing.T) {
 	if err := pool.QueryRow(ctx, `select error from outbox where text = 'rejected' and failed_at is not null and sent_at is null`).Scan(&errText); err != nil || !strings.Contains(errText, "400") || strings.Contains(errText, "1:t") {
 		t.Fatalf("failed row: %q, %v", errText, err)
 	}
-	// 5xx stays a retry, not a failure.
 	tg.mu.Lock()
 	tg.failSends = 1
 	tg.mu.Unlock()
@@ -180,7 +176,6 @@ func TestRejectedMessageIsMarkedFailedAndDeliveryMovesOn(t *testing.T) {
 	}
 }
 
-// Notify delivers at once instead of waiting for the next poll.
 func TestNotifyWakesSender(t *testing.T) {
 	pool := dbtest.New(t)
 	ctx := context.Background()
@@ -195,10 +190,8 @@ func TestNotifyWakesSender(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); s.Run(runCtx) }()
 	defer func() { cancel(); <-done }()
-	// Wait for the first pass (it ends with getMe) so delivery below can only
-	// come from Notify.
 	waitFor(t, func() bool { _, getMe := tg.snapshot(); return getMe == 1 })
-	for i := range 2 { // after a successful pass, the next Notify works too
+	for i := range 2 {
 		if _, err := Enqueue(ctx, pool, "now", ""); err != nil {
 			t.Fatal(err)
 		}

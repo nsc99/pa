@@ -1,4 +1,3 @@
-// Package todos stores the user's todo list and exposes it as MCP tools.
 package todos
 
 import (
@@ -18,7 +17,6 @@ import (
 
 const maxTitle = 500
 
-// Service implements todos on Postgres.
 type Service struct {
 	Pool       *pgxpool.Pool
 	DefaultLoc *time.Location
@@ -40,18 +38,15 @@ func scan(row pgx.Row) (todo, error) {
 	return t, err
 }
 
-// AddInput are todo_add's arguments.
 type AddInput struct {
 	Title string `json:"title" jsonschema:"what to do"`
 	DueOn string `json:"due_on,omitempty" jsonschema:"optional due date YYYY-MM-DD"`
 }
 
-// ListInput are todo_list's arguments.
 type ListInput struct {
 	IncludeDone bool `json:"include_done,omitempty" jsonschema:"also list todos completed in the last 30 days"`
 }
 
-// UpdateInput are todo_update's arguments. Omitted fields stay unchanged.
 type UpdateInput struct {
 	ID    int64   `json:"id" jsonschema:"todo number"`
 	Title *string `json:"title,omitempty" jsonschema:"new text"`
@@ -59,7 +54,6 @@ type UpdateInput struct {
 	Done  *bool   `json:"done,omitempty" jsonschema:"true marks it done, false reopens it"`
 }
 
-// AddTools registers todo_add, todo_list and todo_update.
 func (s *Service) AddTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "todo_add",
@@ -82,7 +76,6 @@ func (s *Service) AddTools(server *mcp.Server) {
 	})
 }
 
-// Add stores a todo.
 func (s *Service) Add(ctx context.Context, in AddInput) (string, error) {
 	title, err := cleanTitle(in.Title)
 	if err != nil {
@@ -99,7 +92,6 @@ func (s *Service) Add(ctx context.Context, in AddInput) (string, error) {
 	return "Added " + s.describe(t, s.today()), nil
 }
 
-// List describes open todos, and recently done ones when asked.
 func (s *Service) List(ctx context.Context, in ListInput) (string, error) {
 	today := s.today()
 	rows, err := s.Pool.Query(ctx, `select `+columns+` from todos
@@ -124,7 +116,6 @@ func (s *Service) List(ctx context.Context, in ListInput) (string, error) {
 	return strings.TrimSuffix(b.String(), "\n"), nil
 }
 
-// Update changes one todo.
 func (s *Service) Update(ctx context.Context, in UpdateInput) (string, error) {
 	var result string
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {

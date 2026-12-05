@@ -1,5 +1,3 @@
-// Package app wires assistant-tools together: MCP endpoints, scheduler,
-// outbox sender, health and metrics.
 package app
 
 import (
@@ -23,7 +21,6 @@ import (
 	"github.com/nsc99/pa/internal/todos"
 )
 
-// Version is reported to MCP clients.
 const Version = "0.1.0"
 
 const routinesInstructions = "Reminders and todos of the user. Times are local wall-clock times YYYY-MM-DDTHH:MM in the " +
@@ -32,9 +29,6 @@ const routinesInstructions = "Reminders and todos of the user. Times are local w
 
 const statusInstructions = "Read-only status tools for scheduled checks."
 
-// App is one assistant-tools process. Packages for routines and status
-// checks add their tools to Routines / Status and their scheduler jobs to
-// Scheduler before Run.
 type App struct {
 	Config    config.Config
 	Pool      *pgxpool.Pool
@@ -42,11 +36,10 @@ type App struct {
 	Telegram  *telegram.Client
 	Sender    *outbox.Sender
 	Scheduler *scheduler.Scheduler
-	Routines  *mcpx.Endpoint // /routines/mcp
-	Status    *mcpx.Endpoint // /status/mcp
+	Routines  *mcpx.Endpoint
+	Status    *mcpx.Endpoint
 }
 
-// New builds the app on a migrated database.
 func New(cfg config.Config, pool *pgxpool.Pool, tg *telegram.Client) *App {
 	m := metrics.New(pool)
 	sender := outbox.NewSender(pool, tg, cfg.TelegramUserID, func(t time.Time) {
@@ -73,7 +66,6 @@ func New(cfg config.Config, pool *pgxpool.Pool, tg *telegram.Client) *App {
 	}
 }
 
-// Handler serves the MCP endpoints and /healthz (MCP_LISTEN).
 func (a *App) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mcpx.Mount(mux, a.Routines, a.Status)
@@ -81,8 +73,6 @@ func (a *App) Handler() http.Handler {
 	return mux
 }
 
-// MetricsHandler serves /metrics and /healthz (METRICS_LISTEN). kubelet
-// probes this listener: MCP_LISTEN is loopback-only.
 func (a *App) MetricsHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", a.Metrics.Handler())
@@ -90,7 +80,6 @@ func (a *App) MetricsHandler() http.Handler {
 	return mux
 }
 
-// healthz reports whether Postgres answers; everything else recovers on its own.
 func (a *App) healthz(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
@@ -101,8 +90,6 @@ func (a *App) healthz(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
-// Run serves HTTP and runs the scheduler and sender until ctx ends, then
-// stops accepting requests, lets in-flight ones finish and stops the loops.
 func (a *App) Run(ctx context.Context) error {
 	mcpListener, err := net.Listen("tcp", a.Config.MCPListen)
 	if err != nil {

@@ -1,5 +1,3 @@
-// Package telegram is the minimal Bot API client assistant-tools needs.
-// nanobot owns getUpdates; this client only sends.
 package telegram
 
 import (
@@ -14,34 +12,29 @@ import (
 	"unicode/utf16"
 )
 
-// MaxTextLength is Telegram's limit for a message text, in UTF-16 code units.
 const MaxTextLength = 4096
 
-// Client calls the Bot API. Errors never contain the token.
 type Client struct {
-	BaseURL string // https://api.telegram.org; tests point it at httptest
+	BaseURL string
 	Token   string
 	HTTP    *http.Client
 }
 
-// New returns a client for the public Bot API.
 func New(token string) *Client {
 	return &Client{BaseURL: "https://api.telegram.org", Token: token, HTTP: &http.Client{Timeout: 30 * time.Second}}
 }
 
-// APIError is a Bot API error reply.
 type APIError struct {
 	Method      string
 	Code        int
 	Description string
-	RetryAfter  time.Duration // set for 429 Too Many Requests
+	RetryAfter  time.Duration
 }
 
 func (e *APIError) Error() string {
 	return fmt.Sprintf("telegram %s: %d %s", e.Method, e.Code, e.Description)
 }
 
-// SendMessage sends plain text (no parse mode) and returns the message ID.
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) (int64, error) {
 	var msg struct {
 		MessageID int64 `json:"message_id"`
@@ -54,7 +47,6 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) (in
 	return msg.MessageID, err
 }
 
-// GetMe checks that the token works and Telegram is reachable.
 func (c *Client) GetMe(ctx context.Context) error {
 	var me struct {
 		ID int64 `json:"id"`
@@ -74,7 +66,6 @@ func (c *Client) call(ctx context.Context, method string, params any, result any
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		// *url.Error quotes the request URL, which contains the token.
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
 			err = urlErr.Err
@@ -107,17 +98,15 @@ func (c *Client) call(ctx context.Context, method string, params any, result any
 	return nil
 }
 
-// Truncate shortens text to fit one Telegram message. Telegram counts UTF-16
-// code units, so a character outside the BMP (most emoji) counts twice.
 func Truncate(text string) string {
 	units, cut := 0, -1
 	for i, r := range text {
 		n := utf16.RuneLen(r)
 		if n < 0 {
-			n = 1 // invalid UTF-8 is sent as U+FFFD
+			n = 1
 		}
 		if units+n > MaxTextLength-1 && cut < 0 {
-			cut = i // room for "…" (one unit) is kept before this rune
+			cut = i
 		}
 		units += n
 		if units > MaxTextLength {

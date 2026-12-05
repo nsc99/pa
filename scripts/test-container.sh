@@ -1,14 +1,7 @@
 #!/usr/bin/env bash
-# Smoke test of the assistant-tools image on a Linux host with Docker.
-# Usage: bash scripts/test-container.sh IMAGE_ARCHIVE   (from `nix build .#container`)
-#
-# Starts a throwaway Postgres on 127.0.0.1 and the image with synthetic
-# configuration, read-only root filesystem and no capabilities. Telegram's
-# host name points at 127.0.0.1, so no request leaves the machine.
 set -euo pipefail
 image=${1:?image archive required}
 if ! command -v initdb >/dev/null; then
-  # Postgres comes from the flake's dev shell.
   exec nix develop "$(dirname "$0")/.." --command bash "$0" "$@"
 fi
 

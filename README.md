@@ -48,6 +48,47 @@ so reminders keep working when the AI provider is down.
   (about once a minute) while nothing was waiting; a stuck queue therefore lets it go stale.
 - `assistant_schedules_overdue` is computed from the database on every scrape, so a stuck scheduler shows up.
 
+### Schema
+
+`internal/db/migrations/0001_init.sql` is the blueprint schema. Columns whose meaning is not obvious:
+
+| Column | Meaning |
+|---|---|
+| `schedules.kind` | `reminder`; `routine` (approved HA steps in `steps`, runs only once `approved_at` is set); `check` (prompt for the model in `instruction`, last report in `last_result`) |
+| `schedules.replaces` | an edit of a routine creates a new row and deactivates the old one |
+| `schedules.next_at` | next fire; null once a one-off has fired |
+| `schedules.rrule` | null for a one-off, else `DTSTART;TZID=<zone>:<local>\nRRULE:<body>` |
+| `schedules.nag_every`, `nag_at` | reminder: repeat interval until done, and the next repeat (cleared by done) |
+| `routine_runs.step_results` | one entry per step, written before the next step starts |
+| `outbox.ref` | what a message is about, e.g. `schedule:12` |
+| `outbox.failed_at`, `error` | Telegram rejected the row for good (400); delivery moved on |
+
+### Design notes
+
+- Times: the binary embeds `time/tzdata` because the image has no zoneinfo. A zone is validated on write; a reminder
+  whose stored zone no longer loads fires once at its stored instant with a note, is logged, and does not repeat.
+- Secrets never reach logs or errors: net/http's `*url.Error` quotes the Bot API URL with the token, so the Telegram
+  client unwraps it; pgx parse errors can quote `DATABASE_URL`, so `db.Open` replaces the message. Config errors name
+  the variable, never the value.
+- The pool is capped at 4 connections (the shared CNPG cluster allows 100 in total). Migrations run in file-name order
+  in one transaction under an advisory lock, so concurrent starts are safe.
+- MCP endpoints are stateless with JSON responses: an assistant-tools restart does not invalidate nanobot's MCP
+  session, and the tools never call back into the client. Both endpoints advertise the tools capability, so
+  `tools/list` works on an endpoint without tools.
+- The scheduler's first tick runs at start, which catches up on everything missed during downtime. One failing job
+  does not stop the others. At most 100 reminders fire per tick; the rest fire on the next one.
+- `Sender.Notify` wakes the sender at once unless it is backing off after an error (backoff doubles from the 5 s poll
+  up to 5 min; a 429 waits for `retry_after`).
+- Tests (`internal/dbtest`): each test package starts its own cluster with `initdb` in a temporary directory, Unix
+  socket only, and each test gets a fresh migrated database. `PG*` variables are removed from the environment of
+  `initdb`/`pg_ctl` so they cannot redirect the cluster, and the socket directory falls back to `/tmp` when `TMPDIR`
+  is too long for a Unix socket path (about 104 bytes on macOS). Tests never skip for lack of a database.
+- `scripts/test-container.sh IMAGE_ARCHIVE` (Linux + Docker) starts a throwaway Postgres on 127.0.0.1 and the image
+  with synthetic configuration, a read-only root filesystem and no capabilities. Telegram's host name points at
+  127.0.0.1, so no request leaves the machine. It re-runs itself in `nix develop` when `initdb` is missing.
+- The image (`.#container`) holds only the static binary and CA certificates: no shell, no writable paths, user
+  10001. `-race` in the tests needs cgo; the binary itself is built without it.
+
 ### Extending
 
 - MCP tools: `internal/mcpx.Endpoint` is the tool registry of one URL. Add tools in `app.New` with

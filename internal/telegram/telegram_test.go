@@ -46,7 +46,6 @@ func TestErrorsCarryRetryAfterAndNoToken(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	server.Close()
-	// Transport errors from net/http quote the URL; the client must strip it.
 	err = c.GetMe(context.Background())
 	if err == nil || strings.Contains(err.Error(), "TEST-TOKEN") {
 		t.Fatalf("transport error missing or leaks the token: %v", err)
@@ -54,7 +53,7 @@ func TestErrorsCarryRetryAfterAndNoToken(t *testing.T) {
 }
 
 func TestTruncate(t *testing.T) {
-	for _, char := range []string{"ä", "😀"} { // 1 and 2 UTF-16 units
+	for _, char := range []string{"ä", "😀"} {
 		long := strings.Repeat(char, MaxTextLength+1)
 		got := Truncate(long)
 		if n := len(utf16.Encode([]rune(got))); n > MaxTextLength || n < MaxTextLength-2 || !strings.HasSuffix(got, "…") {

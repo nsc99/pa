@@ -1,5 +1,3 @@
-// Package reminders stores reminders as schedules of kind 'reminder', fires
-// them into the outbox without the model, and exposes them as MCP tools.
 package reminders
 
 import (
@@ -18,23 +16,17 @@ import (
 )
 
 const (
-	// LateAfter marks a reminder as late when it fires this long after its due
-	// time (normal scheduling delay is at most one 15 s tick).
-	LateAfter = 2 * time.Minute
-	// MinNag is the shortest nag interval.
-	MinNag = 5 * time.Minute
-	// maxFirePerTick bounds one tick; the rest fire on the next tick.
+	LateAfter      = 2 * time.Minute
+	MinNag         = 5 * time.Minute
 	maxFirePerTick = 100
 	maxTitle       = 500
 )
 
-// Service implements reminders on Postgres.
 type Service struct {
 	Pool       *pgxpool.Pool
 	DefaultLoc *time.Location
 	Now        func() time.Time
-	// Notify is called after reminders were queued in the outbox.
-	Notify func()
+	Notify     func()
 }
 
 type reminder struct {
@@ -58,8 +50,6 @@ func scan(row pgx.Row) (reminder, error) {
 	return r, err
 }
 
-// location loads the reminder's zone. Zones are validated on write, so an
-// error means the row was changed outside the tools or tzdata is missing.
 func (r reminder) location() (*time.Location, error) {
 	loc, err := time.LoadLocation(r.TZ)
 	if err != nil {
@@ -75,9 +65,6 @@ func (r reminder) rule() (*recur.Rule, error) {
 	return recur.Decode(*r.RRule)
 }
 
-// FireDue queues every reminder whose next time or nag time has come. Each
-// reminder is fired in its own transaction: outbox row and schedule update
-// commit together, so a crash neither loses nor repeats a reminder.
 func (s *Service) FireDue(ctx context.Context, now time.Time) error {
 	fired := 0
 	defer func() {
@@ -111,8 +98,6 @@ func (s *Service) fireOne(ctx context.Context, now time.Time) (bool, error) {
 		found = true
 		loc, zoneErr := r.location()
 		if zoneErr != nil {
-			// next_at is an instant, so it still fires on time; only the
-			// repeat rule and the displayed dates need the zone.
 			slog.Error("reminder has an invalid stored time zone; firing it as a one-off", "schedule_id", r.ID, "tz", r.TZ)
 			loc = s.DefaultLoc
 		}
@@ -157,7 +142,6 @@ func (s *Service) fireOne(ctx context.Context, now time.Time) (bool, error) {
 	return found, err
 }
 
-// CreateInput are reminder_create's arguments.
 type CreateInput struct {
 	Title    string `json:"title" jsonschema:"what to remind about, as the reminder message should say it"`
 	At       string `json:"at" jsonschema:"local date and time YYYY-MM-DDTHH:MM in tz, no offset; for a repeating reminder the first occurrence, whose time of day is used for all occurrences"`
@@ -166,7 +150,6 @@ type CreateInput struct {
 	TZ       string `json:"tz,omitempty" jsonschema:"optional IANA time zone for at, e.g. Asia/Tokyo; default is the home time zone"`
 }
 
-// Create stores a reminder and describes the resolved schedule.
 func (s *Service) Create(ctx context.Context, in CreateInput) (string, error) {
 	now := s.Now()
 	title, err := cleanTitle(in.Title)
@@ -198,8 +181,6 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (string, error) {
 	return "Created " + s.describe(r, now), nil
 }
 
-// schedule resolves at and an optional rule body into the first fire time
-// and the stored rule text.
 func schedule(body string, at, now time.Time, loc *time.Location) (time.Time, *string, error) {
 	if strings.TrimSpace(body) == "" {
 		if !at.After(now) {
@@ -224,7 +205,6 @@ func schedule(body string, at, now time.Time, loc *time.Location) (time.Time, *s
 	return next, &stored, nil
 }
 
-// List describes all active reminders, soonest first.
 func (s *Service) List(ctx context.Context) (string, error) {
 	now := s.Now()
 	rows, err := s.Pool.Query(ctx, `select `+columns+` from schedules
@@ -249,7 +229,6 @@ func (s *Service) List(ctx context.Context) (string, error) {
 	return strings.TrimSuffix(b.String(), "\n"), nil
 }
 
-// UpdateInput are reminder_update's arguments. Omitted fields stay unchanged.
 type UpdateInput struct {
 	ID          int64   `json:"id" jsonschema:"reminder number, shown as (#id) in messages"`
 	Title       *string `json:"title,omitempty" jsonschema:"new text"`
@@ -262,7 +241,6 @@ type UpdateInput struct {
 	Cancel      bool    `json:"cancel,omitempty" jsonschema:"true stops the reminder for good, including all future repeats"`
 }
 
-// Update changes a reminder in place, keeping its number.
 func (s *Service) Update(ctx context.Context, in UpdateInput) (string, error) {
 	now := s.Now()
 	var result string
@@ -321,9 +299,8 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (string, error) {
 				if start, err = recur.ParseLocal(*in.At, loc); err != nil {
 					return err
 				}
-				r.NagAt = nil // a moved reminder no longer nags about the old time
+				r.NagAt = nil
 			case strings.TrimSpace(body) == "" && r.NextAt != nil:
-				// A one-off at the next time; DTSTART is usually in the past.
 				start = *r.NextAt
 			case strings.TrimSpace(body) == "":
 				return fmt.Errorf("reminder #%d has no next time; give at", r.ID)
@@ -375,9 +352,6 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (string, error) {
 	return result, err
 }
 
-// Done acknowledges a reminder: it stops nagging and a one-off is finished.
-// It never moves a repeating schedule: after a fire next_at already points at
-// the next occurrence. Skipping one is reminder_update skip_next.
 func (s *Service) Done(ctx context.Context, id int64) (string, error) {
 	now := s.Now()
 	var result string
@@ -400,7 +374,6 @@ func (s *Service) Done(ctx context.Context, id int64) (string, error) {
 	return result, err
 }
 
-// modify loads a reminder for update, applies change and writes it back.
 func (s *Service) modify(ctx context.Context, id int64, change func(*reminder) error) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		r, err := scan(tx.QueryRow(ctx, `select `+columns+` from schedules where id = $1 and kind = 'reminder' for update`, id))
@@ -420,7 +393,6 @@ func (s *Service) modify(ctx context.Context, id int64, change func(*reminder) e
 	})
 }
 
-// describe renders one reminder for tool results, with resolved local dates.
 func (s *Service) describe(r reminder, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "#%d %q", r.ID, r.Title)
@@ -502,7 +474,6 @@ func nagSeconds(d time.Duration) *float64 {
 	return &s
 }
 
-// formatDuration renders 30m, 1h, 1h30m instead of 30m0s, 1h0m0s, 1h30m0s.
 func formatDuration(d time.Duration) string {
 	s := d.String()
 	if strings.HasSuffix(s, "m0s") {
