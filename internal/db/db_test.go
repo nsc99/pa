@@ -24,8 +24,8 @@ func TestMigrateIsIdempotent(t *testing.T) {
 		t.Fatalf("expected 4 tables, got %d (%v)", tables, err)
 	}
 	var applied int
-	if err := pool.QueryRow(ctx, `select count(*) from schema_migrations`).Scan(&applied); err != nil || applied != 1 {
-		t.Fatalf("expected 1 applied migration, got %d (%v)", applied, err)
+	if err := pool.QueryRow(ctx, `select count(*) from schema_migrations`).Scan(&applied); err != nil || applied != 2 {
+		t.Fatalf("expected 2 applied migrations, got %d (%v)", applied, err)
 	}
 }
 

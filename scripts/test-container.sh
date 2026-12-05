@@ -52,7 +52,8 @@ mcp() {
     --data "$2" "http://127.0.0.1:$mcp_port$1"
 }
 mcp /routines/mcp '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | jq -e '[.result.tools[].name] | sort ==
-  ["reminder_create","reminder_done","reminder_list","reminder_update","todo_add","todo_list","todo_update"]' >/dev/null
+  ["reminder_create","reminder_done","reminder_list","reminder_update","routine_approve","routine_cancel","routine_draft",
+  "routine_list","todo_add","todo_list","todo_update"]' >/dev/null
 mcp /routines/mcp '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"reminder_create",
   "arguments":{"title":"Smoke test","at":"2099-01-01T09:00","rrule":"FREQ=DAILY"}}}' |
   jq -e '(.result.isError | not) and (.result.content[0].text | contains("Thu 1 Jan 2099, 09:00, repeats FREQ=DAILY"))' >/dev/null
