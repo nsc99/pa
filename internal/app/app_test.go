@@ -135,6 +135,7 @@ func TestReminderEndToEnd(t *testing.T) {
 		`(?m)^assistant_schedules_overdue 0$`,
 		`(?m)^assistant_routine_step_failures_total 0$`,
 		`(?m)^assistant_runs_failed_total 0$`,
+		`(?m)^assistant_outbox_failed_total 0$`,
 	} {
 		if !regexp.MustCompile(re).MatchString(metrics) {
 			t.Errorf("metrics missing %s", re)
@@ -155,6 +156,9 @@ func TestOverdueMetricAndHealth(t *testing.T) {
 	}
 	metricsServer := httptest.NewServer(a.MetricsHandler())
 	defer metricsServer.Close()
+	if body := get(t, metricsServer.URL+"/healthz"); body != "ok\n" {
+		t.Fatalf("metrics listener healthz %q", body)
+	}
 	metrics := get(t, metricsServer.URL+"/metrics")
 	if !strings.Contains(metrics, "\nassistant_schedules_overdue 1\n") {
 		t.Fatalf("overdue metric wrong:\n%s", metrics)

@@ -10,7 +10,6 @@
     in {
       devShells = forAllSystems (system: let pkgs = nixpkgs.legacyPackages.${system}; in {
         default = pkgs.mkShell {
-          # postgresql: tests start a throwaway cluster (internal/dbtest).
           packages = [ pkgs.go pkgs.gopls pkgs.delve (pkgs.lib.getBin pkgs.postgresql) pkgs.curl pkgs.jq ];
           shellHook = ''
             export GOPATH="$PWD/.cache/go"
@@ -30,12 +29,10 @@
             };
             vendorHash = "sha256-R1OIM61TG6wnTWTJtdszpUxyf69tRtlP63btyQNKvaY=";
             subPackages = [ "cmd/assistant-tools" ];
-            # Static binary: the image contains nothing but it and CA certificates.
             env.CGO_ENABLED = "0";
             nativeCheckInputs = [ (pkgs.lib.getBin pkgs.postgresql) ];
             checkPhase = ''
               runHook preCheck
-              # -race needs cgo; the binary itself stays static.
               CGO_ENABLED=1 go test -race ./...
               go vet ./...
               runHook postCheck
@@ -45,7 +42,6 @@
           default = assistant-tools;
           inherit assistant-tools;
         } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          # No shell, no writable paths: runs with a read-only root filesystem.
           container = pkgs.dockerTools.buildLayeredImage {
             name = "assistant-tools";
             tag = "local";

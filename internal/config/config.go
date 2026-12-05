@@ -1,4 +1,3 @@
-// Package config reads the assistant-tools settings from the environment.
 package config
 
 import (
@@ -8,18 +7,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	_ "time/tzdata" // the image has no zoneinfo; zones must not depend on the host
+	_ "time/tzdata"
 )
 
-// Config is the complete runtime configuration. Every field is set by the lab
-// Deployment; only the listen addresses and the time zone have defaults.
 type Config struct {
 	DatabaseURL      string
 	TelegramToken    string
 	TelegramUserID   int64
 	HAMCPURL         string
 	HAToken          string
-	GitHubRepo       string // owner/name
+	GitHubRepo       string
 	GitHubOwnerLogin string
 	AnkiActivityURL  string
 	DefaultLocation  *time.Location
@@ -27,8 +24,6 @@ type Config struct {
 	MetricsListen    string
 }
 
-// Load reads the configuration through getenv (os.Getenv in production).
-// Errors name the variable but never echo secret values.
 func Load(getenv func(string) string) (Config, error) {
 	c := Config{
 		DatabaseURL:      getenv("DATABASE_URL"),

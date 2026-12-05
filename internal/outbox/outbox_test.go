@@ -19,6 +19,7 @@ func TestMain(m *testing.M) { dbtest.Main(m) }
 type fake struct {
 	mu        sync.Mutex
 	failSends int
+	reject    string
 	sent      []string
 	getMe     int
 }
@@ -38,6 +39,11 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, _ := io.ReadAll(r.Body)
+	if f.reject != "" && strings.Contains(string(body), f.reject) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"Bad Request: message is too long"}`)
+		return
+	}
 	f.sent = append(f.sent, string(body))
 	_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":9}}`)
 }
@@ -71,7 +77,6 @@ func TestSenderDeliversInOrderAndRetries(t *testing.T) {
 		t.Fatal("empty message accepted")
 	}
 
-	// The first send fails: nothing is recorded, nothing is healthy.
 	if pending, err := s.Deliver(ctx); err == nil || !pending {
 		t.Fatalf("expected a failed delivery, got pending %v err %v", pending, err)
 	}
@@ -103,7 +108,7 @@ func TestSenderDeliversInOrderAndRetries(t *testing.T) {
 func TestIdleSenderChecksTelegramOnlyWhenQueueIsEmpty(t *testing.T) {
 	pool := dbtest.New(t)
 	ctx := context.Background()
-	tg := &fake{failSends: 1 << 30} // every send fails
+	tg := &fake{failSends: 1 << 30}
 	server := httptest.NewServer(tg)
 	defer server.Close()
 	var mu sync.Mutex
@@ -131,5 +136,77 @@ func TestIdleSenderChecksTelegramOnlyWhenQueueIsEmpty(t *testing.T) {
 	s.Run(runCtx)
 	if _, getMe := tg.snapshot(); getMe == 0 || healthyCalls == 0 {
 		t.Fatalf("idle sender did not check Telegram: getMe %d, healthy %d", getMe, healthyCalls)
+	}
+}
+
+func TestRejectedMessageIsMarkedFailedAndDeliveryMovesOn(t *testing.T) {
+	pool := dbtest.New(t)
+	ctx := context.Background()
+	tg := &fake{reject: "rejected"}
+	server := httptest.NewServer(tg)
+	defer server.Close()
+	failed := 0
+	s := &Sender{
+		Pool: pool, Telegram: &telegram.Client{BaseURL: server.URL, Token: "1:t", HTTP: server.Client()}, ChatID: 7,
+		OnFailed: func() { failed++ },
+	}
+	for _, text := range []string{"rejected", "after"} {
+		if _, err := Enqueue(ctx, pool, text, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if pending, err := s.Deliver(ctx); err != nil || pending {
+		t.Fatalf("deliver: pending %v, %v", pending, err)
+	}
+	if sent, _ := tg.snapshot(); sent != 1 || !strings.Contains(tg.sent[0], `"text":"after"`) || failed != 1 {
+		t.Fatalf("sent %v, failed %d", tg.sent, failed)
+	}
+	var errText string
+	if err := pool.QueryRow(ctx, `select error from outbox where text = 'rejected' and failed_at is not null and sent_at is null`).Scan(&errText); err != nil || !strings.Contains(errText, "400") || strings.Contains(errText, "1:t") {
+		t.Fatalf("failed row: %q, %v", errText, err)
+	}
+	tg.mu.Lock()
+	tg.failSends = 1
+	tg.mu.Unlock()
+	if _, err := Enqueue(ctx, pool, "retry me", ""); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := s.Deliver(ctx); err == nil || !pending || failed != 1 {
+		t.Fatalf("502 should be retried: pending %v, %v, failed %d", pending, err, failed)
+	}
+}
+
+func TestNotifyWakesSender(t *testing.T) {
+	pool := dbtest.New(t)
+	ctx := context.Background()
+	tg := &fake{}
+	server := httptest.NewServer(tg)
+	defer server.Close()
+	s := &Sender{
+		Pool: pool, Telegram: &telegram.Client{BaseURL: server.URL, Token: "1:t", HTTP: server.Client()}, ChatID: 7,
+		Interval: time.Hour, HealthEvery: time.Hour,
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); s.Run(runCtx) }()
+	defer func() { cancel(); <-done }()
+	waitFor(t, func() bool { _, getMe := tg.snapshot(); return getMe == 1 })
+	for i := range 2 {
+		if _, err := Enqueue(ctx, pool, "now", ""); err != nil {
+			t.Fatal(err)
+		}
+		s.Notify()
+		waitFor(t, func() bool { sent, _ := tg.snapshot(); return sent == i+1 })
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met within 5s")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

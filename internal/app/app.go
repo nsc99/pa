@@ -46,6 +46,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, tg *telegram.Client) *App {
 	sender := outbox.NewSender(pool, tg, cfg.TelegramUserID, func(t time.Time) {
 		m.TelegramLastSuccess.Set(float64(t.Unix()))
 	})
+	sender.OnFailed = m.OutboxFailed.Inc
 	rem := &reminders.Service{Pool: pool, DefaultLoc: cfg.DefaultLocation, Now: time.Now, Notify: sender.Notify}
 	todo := &todos.Service{Pool: pool, DefaultLoc: cfg.DefaultLocation, Now: time.Now}
 
@@ -81,6 +82,7 @@ func (a *App) Handler() http.Handler {
 func (a *App) MetricsHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", a.Metrics.Handler())
+	mux.HandleFunc("GET /healthz", a.healthz)
 	return mux
 }
 

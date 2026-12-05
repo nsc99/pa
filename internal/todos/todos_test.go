@@ -13,7 +13,6 @@ func TestMain(m *testing.M) { dbtest.Main(m) }
 
 func TestTodoLifecycle(t *testing.T) {
 	loc, _ := time.LoadLocation("Europe/Berlin")
-	// 23:30 UTC on 9 Dec is already 10 Dec in Berlin.
 	now := time.Date(2026, 12, 9, 23, 30, 0, 0, time.UTC)
 	s := &Service{Pool: dbtest.New(t), DefaultLoc: loc, Now: func() time.Time { return now }}
 	ctx := context.Background()

@@ -1,10 +1,3 @@
-// Package dbtest gives tests a fresh, migrated Postgres database.
-//
-// A package that uses New must call Main from its TestMain. Main starts a
-// throwaway Postgres cluster (initdb in a temporary directory, Unix socket
-// only, no TCP) unless PA_TEST_DATABASE_URL names a server whose user may
-// create databases. Tests never skip for lack of a database: run them inside
-// `nix develop`, which provides initdb and pg_ctl.
 package dbtest
 
 import (
@@ -27,16 +20,11 @@ import (
 
 var adminURL string
 
-// Main runs the package's tests against a throwaway cluster and exits.
 func Main(m *testing.M) {
 	os.Exit(run(m))
 }
 
 func run(m *testing.M) int {
-	if url := os.Getenv("PA_TEST_DATABASE_URL"); url != "" {
-		adminURL = url
-		return m.Run()
-	}
 	dir, err := socketDir()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "dbtest:", err)
@@ -59,8 +47,6 @@ func run(m *testing.M) int {
 	return m.Run()
 }
 
-// socketDir returns a new directory short enough for a Unix socket path
-// (about 104 bytes on macOS), falling back to /tmp when TMPDIR is long.
 func socketDir() (string, error) {
 	dir, err := os.MkdirTemp("", "pa-pg-")
 	if err == nil && len(dir) < 80 {
@@ -74,7 +60,6 @@ func socketDir() (string, error) {
 
 func command(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
-	// Inherited libpq and server defaults must not redirect the throwaway cluster.
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "PG") {
 			cmd.Env = append(cmd.Env, kv)
@@ -87,8 +72,6 @@ func command(name string, args ...string) error {
 	return nil
 }
 
-// New creates an empty database, applies the migrations and returns a pool.
-// The database is dropped when the test ends.
 func New(t testing.TB) *pgxpool.Pool {
 	t.Helper()
 	if adminURL == "" {

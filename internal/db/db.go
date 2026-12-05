@@ -1,4 +1,3 @@
-// Package db opens the Postgres pool and applies the embedded migrations.
 package db
 
 import (
@@ -13,23 +12,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// MaxConns caps the pool: the shared CNPG cluster allows 100 connections in total.
 const MaxConns = 4
 
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-// Open connects to Postgres and checks the connection.
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
-		// pgx's parse errors can quote the URL including the password.
 		return nil, fmt.Errorf("DATABASE_URL is not a valid Postgres connection string")
 	}
 	return OpenConfig(ctx, cfg)
 }
 
-// OpenConfig is Open for an already parsed configuration.
 func OpenConfig(ctx context.Context, cfg *pgxpool.Config) (*pgxpool.Pool, error) {
 	cfg.MaxConns = MaxConns
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -43,9 +38,6 @@ func OpenConfig(ctx context.Context, cfg *pgxpool.Config) (*pgxpool.Pool, error)
 	return pool, nil
 }
 
-// Migrate applies every embedded migration that has not run yet, in file-name
-// order, in one transaction. An advisory lock serialises concurrent starts.
-// New migrations are new files (NNNN_name.sql); applied files must never change.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	names, err := fs.Glob(migrations, "migrations/*.sql")
 	if err != nil {
