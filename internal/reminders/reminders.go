@@ -175,7 +175,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	next, stored, err := schedule(in.RRule, at, now, loc)
+	next, stored, err := recur.First(in.RRule, at, now, loc)
 	if err != nil {
 		return "", err
 	}
@@ -186,32 +186,6 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (string, error) {
 		return "", err
 	}
 	return "Created " + s.describe(r, now), nil
-}
-
-// schedule resolves at and an optional rule body into the first fire time
-// and the stored rule text.
-func schedule(body string, at, now time.Time, loc *time.Location) (time.Time, *string, error) {
-	if strings.TrimSpace(body) == "" {
-		if !at.After(now) {
-			return time.Time{}, nil, fmt.Errorf("%s is in the past (now: %s)", recur.Format(at, loc, now), recur.Format(now, loc, now))
-		}
-		return at, nil, nil
-	}
-	rule, err := recur.NewRule(body, at)
-	if err != nil {
-		return time.Time{}, nil, err
-	}
-	var next time.Time
-	if at.After(now) {
-		next = rule.Next(at, true)
-	} else {
-		next = rule.Next(now, false)
-	}
-	if next.IsZero() {
-		return time.Time{}, nil, fmt.Errorf("RRULE %s starting %s has no future occurrence", rule.Body, recur.Format(at, loc, now))
-	}
-	stored := rule.Encode()
-	return next, &stored, nil
 }
 
 // List describes all active reminders, soonest first.
@@ -316,7 +290,7 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (string, error) {
 			default:
 				return fmt.Errorf("reminder #%d has already fired; give at", r.ID)
 			}
-			next, stored, err := schedule(body, start.In(loc), now, loc)
+			next, stored, err := recur.First(body, start.In(loc), now, loc)
 			if err != nil {
 				return err
 			}

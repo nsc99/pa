@@ -14,10 +14,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nsc99/pa/internal/config"
+	"github.com/nsc99/pa/internal/hass"
 	"github.com/nsc99/pa/internal/mcpx"
 	"github.com/nsc99/pa/internal/metrics"
 	"github.com/nsc99/pa/internal/outbox"
 	"github.com/nsc99/pa/internal/reminders"
+	"github.com/nsc99/pa/internal/routines"
 	"github.com/nsc99/pa/internal/scheduler"
 	"github.com/nsc99/pa/internal/telegram"
 	"github.com/nsc99/pa/internal/todos"
@@ -26,7 +28,7 @@ import (
 // Version is reported to MCP clients.
 const Version = "0.1.0"
 
-const routinesInstructions = "Reminders and todos of the user. Times are local wall-clock times YYYY-MM-DDTHH:MM in the " +
+const routinesInstructions = "Reminders, todos and Home Assistant routines of the user. Times are local wall-clock times YYYY-MM-DDTHH:MM in the " +
 	"user's home time zone unless tz is given. Reminder messages on Telegram end with (#id); when the user replies " +
 	"to one, use that id. Repeat the resolved dates from tool results to the user."
 
@@ -42,8 +44,9 @@ type App struct {
 	Telegram  *telegram.Client
 	Sender    *outbox.Sender
 	Scheduler *scheduler.Scheduler
-	Routines  *mcpx.Endpoint // /routines/mcp
-	Status    *mcpx.Endpoint // /status/mcp
+	Runner    *routines.Service // executes routine runs in the background
+	Routines  *mcpx.Endpoint    // /routines/mcp
+	Status    *mcpx.Endpoint    // /status/mcp
 }
 
 // New builds the app on a migrated database.
@@ -54,21 +57,30 @@ func New(cfg config.Config, pool *pgxpool.Pool, tg *telegram.Client) *App {
 	})
 	rem := &reminders.Service{Pool: pool, DefaultLoc: cfg.DefaultLocation, Now: time.Now, Notify: sender.Notify}
 	todo := &todos.Service{Pool: pool, DefaultLoc: cfg.DefaultLocation, Now: time.Now}
+	runner := &routines.Service{
+		Pool: pool, HA: hass.New(cfg.HAMCPURL, cfg.HAToken), DefaultLoc: cfg.DefaultLocation, Now: time.Now,
+		Notify: sender.Notify, StepFailures: m.RoutineStepFailures, RunsFailed: m.RunsFailed,
+	}
 
-	routines := mcpx.NewEndpoint("/routines/mcp", "assistant-routines", Version, routinesInstructions)
-	rem.AddTools(routines.Server)
-	todo.AddTools(routines.Server)
+	routinesEP := mcpx.NewEndpoint("/routines/mcp", "assistant-routines", Version, routinesInstructions)
+	rem.AddTools(routinesEP.Server)
+	todo.AddTools(routinesEP.Server)
+	runner.AddTools(routinesEP.Server)
 	status := mcpx.NewEndpoint("/status/mcp", "assistant-status", Version, statusInstructions)
 
 	return &App{
-		Config:    cfg,
-		Pool:      pool,
-		Metrics:   m,
-		Telegram:  tg,
-		Sender:    sender,
-		Scheduler: scheduler.New(scheduler.Job{Name: "reminders", Fire: rem.FireDue}),
-		Routines:  routines,
-		Status:    status,
+		Config:   cfg,
+		Pool:     pool,
+		Metrics:  m,
+		Telegram: tg,
+		Sender:   sender,
+		Scheduler: scheduler.New(
+			scheduler.Job{Name: "reminders", Fire: rem.FireDue},
+			scheduler.Job{Name: "routines", Fire: runner.FireDue},
+		),
+		Runner:   runner,
+		Routines: routinesEP,
+		Status:   status,
 	}
 }
 
@@ -140,6 +152,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	stopLoops()
 	loops.Wait()
+	a.Runner.Wait() // runs stop at their next wait or step and resume after a restart
 	return runErr
 }
 

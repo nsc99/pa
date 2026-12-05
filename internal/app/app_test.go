@@ -94,7 +94,7 @@ func TestReminderEndToEnd(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	want := []string{"reminder_create", "reminder_done", "reminder_list", "reminder_update", "todo_add", "todo_list", "todo_update"}
+	want := []string{"reminder_create", "reminder_done", "reminder_list", "reminder_update", "routine_approve", "routine_cancel", "routine_draft", "routine_list", "todo_add", "todo_list", "todo_update"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools %v, want %v", names, want)
 	}

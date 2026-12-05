@@ -123,3 +123,31 @@ func Decode(stored string) (*Rule, error) {
 	}
 	return NewRule(body, dtstart)
 }
+
+// First resolves a first time at (wall clock in loc) and an optional RRULE
+// body into the first fire time and the stored rule text (nil for a one-off).
+// A one-off must be in the future; a rule fires at its first occurrence that
+// is not in the past.
+func First(body string, at, now time.Time, loc *time.Location) (time.Time, *string, error) {
+	if strings.TrimSpace(body) == "" {
+		if !at.After(now) {
+			return time.Time{}, nil, fmt.Errorf("%s is in the past (now: %s)", Format(at, loc, now), Format(now, loc, now))
+		}
+		return at, nil, nil
+	}
+	rule, err := NewRule(body, at)
+	if err != nil {
+		return time.Time{}, nil, err
+	}
+	var next time.Time
+	if at.After(now) {
+		next = rule.Next(at, true)
+	} else {
+		next = rule.Next(now, false)
+	}
+	if next.IsZero() {
+		return time.Time{}, nil, fmt.Errorf("RRULE %s starting %s has no future occurrence", rule.Body, Format(at, loc, now))
+	}
+	stored := rule.Encode()
+	return next, &stored, nil
+}
