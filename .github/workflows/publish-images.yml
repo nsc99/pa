@@ -1,4 +1,4 @@
-name: Publish assistant-tools image
+name: Publish assistant-tools and assistant-overview images
 on:
   pull_request:
   push:
@@ -13,37 +13,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-tools:
+  build:
     strategy:
       fail-fast: false
       matrix:
-        include:
+        platform:
           - runner: ubuntu-24.04
             system: x86_64-linux
             arch: amd64
           - runner: ubuntu-24.04-arm
             system: aarch64-linux
             arch: arm64
-    runs-on: ${{ matrix.runner }}
+        image:
+          - name: assistant-tools
+            attr: container
+            test: scripts/test-container.sh
+          - name: assistant-overview
+            attr: overview-container
+            test: scripts/test-overview.sh
+    runs-on: ${{ matrix.platform.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
       - name: Build tested image
-        run: nix build .#packages.${{ matrix.system }}.container --out-link image
+        run: nix build .#packages.${{ matrix.platform.system }}.${{ matrix.image.attr }} --out-link image
       - name: Smoke test container
-        run: bash scripts/test-container.sh ./image
+        run: bash ${{ matrix.image.test }} ./image
       - name: Prepare image archive
-        run: cp -L image image-assistant-tools-${{ matrix.arch }}.tar.gz
+        run: cp -L image image-${{ matrix.image.name }}-${{ matrix.platform.arch }}.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: image-assistant-tools-${{ matrix.arch }}
-          path: image-assistant-tools-${{ matrix.arch }}.tar.gz
+          name: image-${{ matrix.image.name }}-${{ matrix.platform.arch }}
+          path: image-${{ matrix.image.name }}-${{ matrix.platform.arch }}.tar.gz
           compression-level: 0
           retention-days: 3
 
-  publish-tools:
+  publish:
     if: github.event_name != 'pull_request'
-    needs: build-tools
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [assistant-tools, assistant-overview]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -52,12 +63,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: image-assistant-tools-*
+          pattern: image-${{ matrix.name }}-*
           merge-multiple: true
       - name: Authenticate to GHCR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
       - name: Publish architecture images and manifest
-        run: bash scripts/publish-image.sh assistant-tools
-
+        run: bash scripts/publish-image.sh ${{ matrix.name }}

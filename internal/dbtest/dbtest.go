@@ -18,6 +18,8 @@ import (
 	"github.com/nsc99/pa/internal/db"
 )
 
+const ReaderRole = "assistant_overview"
+
 var adminURL string
 
 func Main(m *testing.M) {
@@ -44,7 +46,28 @@ func run(m *testing.M) int {
 	}
 	defer func() { _ = command("pg_ctl", "-D", data, "-m", "immediate", "-w", "stop") }()
 	adminURL = fmt.Sprintf("postgres://pa@/postgres?host=%s&sslmode=disable", dir)
+	if err := createRoles(); err != nil {
+		fmt.Fprintln(os.Stderr, "dbtest: create roles:", err)
+		return 1
+	}
 	return m.Run()
+}
+
+func createRoles() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	admin, err := pgx.Connect(ctx, adminURL)
+	if err != nil {
+		return err
+	}
+	defer admin.Close(ctx)
+	_, err = admin.Exec(ctx, "create role "+ReaderRole+" login")
+	return err
+}
+
+func URLAs(pool *pgxpool.Pool, user string) string {
+	cc := pool.Config().ConnConfig
+	return fmt.Sprintf("postgres://%s@/%s?host=%s&sslmode=disable", user, cc.Database, cc.Host)
 }
 
 func socketDir() (string, error) {
