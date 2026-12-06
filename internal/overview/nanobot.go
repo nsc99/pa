@@ -297,7 +297,7 @@ func parseStamp(s string) (time.Time, bool) {
 }
 
 func Preview(content string) (string, bool) {
-	if i := strings.Index(content, runtimeContextTag); i >= 0 {
+	if i := strings.LastIndex(content, runtimeContextTag); i >= 0 {
 		content = content[:i]
 	}
 	content = strings.TrimSpace(content)
