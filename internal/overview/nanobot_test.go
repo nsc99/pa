@@ -24,6 +24,7 @@ func TestPreview(t *testing.T) {
 		{"reply without own text", "[Reply to bot: a]\nb]", "", true},
 		{"reply ending in bracket", "[Reply to bot: a]\n[x]", "", true},
 		{"reply tag only", "[Reply to bot: only]", "", true},
+		{"reply quoting the runtime context tag", "[Reply to bot: see " + runtimeContextTag + " leaked bot text]\nmine\n\n" + runtimeContextTag + "\nCurrent project: x\n[/Runtime Context]", "mine", true},
 		{"long", strings.Repeat("ab ", 40), strings.TrimSpace(strings.Repeat("ab ", 27))[:79] + "…", false},
 		{"runes", strings.Repeat("ä", 100), strings.Repeat("ä", 79) + "…", false},
 	} {
