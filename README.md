@@ -1,6 +1,6 @@
 # pa
 
-Personal assistant for the lab cluster: `assistant-tools` and container images. See AGENTS.md.
+Personal assistant for the lab cluster: `assistant-tools`, `assistant-overview` and container images. See AGENTS.md.
 
 ## assistant-tools
 
@@ -164,14 +164,92 @@ The sender picks them up on its next poll (within 5 s), in id order.
 - Schema changes: a new file `internal/db/migrations/NNNN_name.sql`; never edit an applied one.
 - Metrics for routines: `a.Metrics.RoutineStepFailures`, `a.Metrics.RunsFailed`.
 
+## assistant-overview
+
+A read-only web page about the assistant, in its own Deployment next to the bot pod (never inside it: the pod with the
+Telegram token and the Anthropic key gets no ingress). Server-rendered HTML without JavaScript.
+
+| Path | What |
+|---|---|
+| `/` | Upcoming reminders, open todos, approved routines (schedule, next run, last run's outcome); the last 40 nanobot turns of 14 days; estimated cost per day |
+| `/embed` | Compact panel for an iframe: next 5 items, today's errors, today's estimated cost, link to `/`. Follows `prefers-color-scheme`, reloads every 5 min |
+| `/healthz` | 200 while the process serves; data errors show on the page instead |
+
+Every page sends `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; ...`; `/` with
+`frame-ancestors 'none'`, `/embed` with `frame-ancestors <EMBED_FRAME_ANCESTOR>`.
+
+### Configuration
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `DATABASE_URL` | yes | Postgres URL of the reader role `assistant_overview`; at most 2 connections, `default_transaction_read_only=on` |
+| `EMBED_FRAME_ANCESTOR` | yes | Origin allowed to frame `/embed`, e.g. `https://lab.example.org` |
+| `MODEL_PRICES` | yes | List prices in USD per million tokens, per model as nanobot records it (see below) |
+| `NANOBOT_DATA_DIR` | no (`/nanobot`) | nanobot's data directory (`~/.nanobot`), mounted read-only |
+| `TZ_DEFAULT` | no (`Europe/Berlin`) | Time zone of the page |
+| `LISTEN` | no (`:8080`) | Listen address |
+
+`MODEL_PRICES` is JSON: `{"<model>": [<tier>, ...]}`, each tier `{"up_to_input_tokens": N, "input": X, "cache_write": X,
+"cache_read": X, "output": X}`; the last tier has no `up_to_input_tokens`. A call uses the first tier whose limit is at least
+its `input_tokens` (nanobot's count includes cache reads and writes, which is what Anthropic's long-prompt tiers count).
+Prices are configuration, not code; lab keeps the current ones.
+
+### What it reads
+
+- Postgres, as `assistant_overview`: migration `0003` grants `SELECT` on single columns only: `schedules` (id, kind,
+  title, approved_at, next_at, rrule, tz, nag_every, nag_at, active), `todos` (id, title, due_on, done_at),
+  `routine_runs` (id, schedule_id, started_at, due_at, finished_at, outcome). Never routine steps, step results,
+  check instructions, approval codes or the outbox. The role must exist before assistant-tools applies `0003`
+  (lab creates it as a CNPG managed role; tests and the smoke test create it).
+- nanobot's SQLite stores, opened with `mode=ro` and `query_only`: `llm_usage.sqlite3` (table `llm_calls`) and the session
+  store `sessions/<workspace-id>/sessions.sqlite3` (table `messages`; the id is in `workspace/.nanobot/workspace-id`).
+  From the messages it takes only roles, timestamps, `latency_ms`, the names of requested tools and, for Telegram
+  sessions, the text of user messages. Assistant texts, tool arguments and tool results are never selected.
+
+### How a turn is rebuilt
+
+- A turn starts at a user message (its timezone-aware `timestamp`, the inbound time) and ends at `latency_ms` of the
+  assistant message that closes it. Hidden user messages (summary checkpoints, automation triggers) start an
+  `automation` turn without preview; one without any reply is dropped.
+- LLM calls (`llm_calls` has no session or turn id) belong to the latest turn that started before them and had not
+  ended (1 s slack); `dream` calls belong to no turn and count as background cost.
+- Outcome: the last call's `finish_reason`/`error_kind` (`error: overloaded`, `error: http 529`, `hit max tokens`, ...);
+  earlier failed calls give `ok after N failed call(s)`; a turn without an end is `in progress` for 10 min, then
+  `unfinished`.
+- Tool durations are estimates: nanobot stores no tool timings, so a step's time is the gap between the end of the call
+  that asked for the tools and the start of the next call. Tools requested together share one duration.
+- Preview: the user's text before nanobot's `[Runtime Context ...]` block, whitespace collapsed, at most 80 characters.
+  Telegram puts a replied-to message in front as `[Reply to bot: <text>]`; the preview keeps only what follows the
+  last `]` + newline, and shows nothing when the message ends in `]` (so the bot's text never shows). Non-Telegram
+  sessions (subagents, dream) get no preview.
+- Cost per call: uncached input (`input_tokens` - cache reads - cache writes) x input price + cache reads x read price
+  + cache writes x write price + output x output price. Calls of a model without prices count as unpriced. The page
+  labels all of it as an estimate.
+
+### SQLite and the read-only mount
+
+- nanobot keeps both databases in WAL mode (`busy_timeout` 250 ms for `llm_calls`). A WAL reader never blocks a
+  writer: it takes only shared locks, PASSIVE auto-checkpoints don't wait for readers, and a WAL restart that a reader
+  prevents is just skipped. `TestReaderNeverBlocksWriter` writes in a loop with `busy_timeout` 250 ms while the reader
+  reads.
+- A read-only connection reads a WAL database only while its `-wal` and `-shm` files exist: it cannot create them on a
+  read-only mount. They exist while nanobot has the database open. When the last writer closes cleanly, SQLite
+  checkpoints and deletes them, and the page says `nanobot is not running` for that database until nanobot runs again.
+- Closing the reader as the last connection never checkpoints (read-only); `TestReaderDoesNotWriteTheDatabase`.
+- The driver is `modernc.org/sqlite` (no cgo); it uses the same POSIX locks and shared-memory layout as nanobot's
+  C SQLite.
+
 ## Development
 
 ```sh
 nix develop --command go test -race ./...   # starts a throwaway Postgres per test package (initdb, Unix socket)
 nix develop --command go vet ./...
-nix build                                    # binary; runs the tests and vet
+nix build                                    # assistant-tools; runs its tests and vet
+nix build .#assistant-overview               # assistant-overview; runs its tests and vet
 nix build .#container                        # Linux only: image assistant-tools:local, user 10001, no shell
-bash scripts/test-container.sh ./result      # Linux + Docker: smoke test of the image
+nix build .#overview-container               # Linux only: image assistant-overview:local, user 1000, no shell
+bash scripts/test-container.sh ./result      # Linux + Docker: smoke test of the assistant-tools image
+bash scripts/test-overview.sh ./result       # Linux + Docker: smoke test of the assistant-overview image
 ```
 
 ## Images
@@ -184,9 +262,17 @@ rolling tags stay in order.
 | Image | Workflow | Source | Smoke test |
 |---|---|---|---|
 | `assistant-tools` | `publish-images.yml` | `nix build .#packages.<system>.container` | `scripts/test-container.sh <image-archive>` |
+| `assistant-overview` | `publish-images.yml` | `nix build .#packages.<system>.overview-container` | `scripts/test-overview.sh <image-archive>` |
 | `nanobot` | `publish-upstream-images.yml` | `HKUDS/nanobot` at the pinned commit of a release tag, `NANOBOT_CHANNELS=telegram` | `scripts/test-nanobot.sh` |
 | `cronometer-mcp` | `publish-upstream-images.yml` | `nsc99/cronometer-api-mcp` at the pinned commit | `scripts/test-cronometer-mcp.sh` |
 
+- The two Go programs are separate Nix derivations over separate file sets (`internal/overview` and
+  `cmd/assistant-overview` are not in assistant-tools' source), so a change to the overview leaves the assistant-tools
+  image byte-identical and its digest unchanged; Renovate then has nothing to roll out to the bot pod. `go.mod`/`go.sum`
+  are shared, so each module change needs both `vendorHash` values.
+- `scripts/test-overview.sh` keeps a `sqlite3` writer open on each database (so `-wal`/`-shm` exist), mounts the data
+  directory read-only into the container running as uid 1000 (the writer's files belong to another uid, as in lab), and
+  checks the page; then it closes the writers and expects the `nanobot is not running` message.
 - `publish-upstream-images.yml` runs only when it, an upstream smoke test or `publish-image.sh` changes, or by
   `workflow_dispatch`. The upstream Dockerfiles install unlocked dependencies, so a rebuild can change the image;
   unrelated commits must not move their `latest`. Base-image fixes therefore arrive with a pin bump or a manual run.

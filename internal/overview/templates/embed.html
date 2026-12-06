@@ -1,0 +1,26 @@
+{{define "embed.html"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="refresh" content="300">
+<title>Assistant</title>
+{{template "style"}}
+<style>body{background:transparent}main{padding:8px}ul{list-style:none;margin:0;padding:0}li{padding:2px 0;border-bottom:1px solid var(--line)}.row{display:flex;gap:16px;flex-wrap:wrap;margin-top:6px}</style>
+</head>
+<body>
+<main>
+{{with .UpcomingErr}}<p class="err">{{.}}</p>{{end}}
+{{if .Items}}<ul>
+{{range .Items}}<li><span class="muted nowrap">{{if .When}}{{if .Date}}{{dayPtr .When}}{{else}}{{whenPtr .When}}{{end}}{{else}}todo{{end}}</span> {{.Title}}</li>
+{{end}}</ul>{{else}}<p class="muted">Nothing upcoming.</p>{{end}}
+<div class="row">
+<span class="{{if .TodayFailed}}bad{{else}}ok{{end}}">{{.TodayFailed}} error(s) today</span>
+<span>{{usd .Today.Total}} today <span class="muted">(est.)</span></span>
+<a href="/" target="_top">Overview</a>
+</div>
+{{with .CostErr}}<p class="err">{{.}}</p>{{end}}
+</main>
+</body>
+</html>{{end}}

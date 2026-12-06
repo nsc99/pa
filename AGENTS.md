@@ -8,7 +8,9 @@ The design lives in the plan doc linked from `~/repos/brain/lab/facts/nanobot-as
 
 - `assistant-tools`: Go service. MCP endpoints `/routines/mcp` and `/status/mcp` for nanobot, plus the scheduler that
   fires reminders and approved routines without the model.
-- Image builds (GitHub Actions → GHCR, public, pulled without credentials): `ghcr.io/nsc99/assistant-tools`, `ghcr.io/nsc99/nanobot` (upstream
+- `assistant-overview`: Go service. Read-only web page (`/`, `/embed`) with reminders, todos, routines, nanobot turns
+  and estimated cost; reads Postgres as a column-granted reader role and nanobot's SQLite through a read-only mount.
+- Image builds (GitHub Actions → GHCR, public, pulled without credentials): `ghcr.io/nsc99/assistant-tools`, `ghcr.io/nsc99/assistant-overview`, `ghcr.io/nsc99/nanobot` (upstream
   HKUDS/nanobot at a pinned tag), `ghcr.io/nsc99/cronometer-mcp` (fork `nsc99/cronometer-api-mcp` at a pinned commit).
 
 ## Conventions

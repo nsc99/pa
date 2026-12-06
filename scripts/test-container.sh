@@ -25,6 +25,7 @@ initdb -D "$workspace/pg" --auth=trust --username=assistant --locale=C --encodin
 pg_ctl -D "$workspace/pg" -l "$workspace/pg.log" -w \
   -o "-F -k $workspace -c listen_addresses=127.0.0.1 -p $pg_port" start >/dev/null
 createdb -h 127.0.0.1 -p "$pg_port" -U assistant assistant
+psql -h 127.0.0.1 -p "$pg_port" -U assistant -d postgres -qc "create role assistant_overview login"
 
 loaded=$(docker load --input "$image" | sed -n 's/^Loaded image: //p')
 [ -n "$loaded" ] || { echo "no tagged image in $image" >&2; exit 1; }

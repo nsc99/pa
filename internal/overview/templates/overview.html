@@ -1,0 +1,74 @@
+{{define "overview.html"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Assistant overview</title>
+{{template "style"}}
+</head>
+<body>
+<main>
+<h1>Assistant overview</h1>
+<p class="muted">As of {{clock .Now}}. Read-only.</p>
+
+<h2>Upcoming</h2>
+<section>
+{{with .UpcomingErr}}<p class="err">{{.}}</p>{{end}}
+<h3>Reminders</h3>
+{{if .Upcoming.Reminders}}<div class="wrap"><table>
+<tr><th>Due</th><th>Reminder</th><th>Repeats</th></tr>
+{{range .Upcoming.Reminders}}<tr><td class="nowrap">{{when .Due}}{{if .Nagging}} <span class="muted">(nagging)</span>{{end}}</td><td>{{.Title}} <span class="muted">#{{.ID}}</span></td><td><code>{{.Repeats}}</code></td></tr>
+{{end}}</table></div>{{else}}<p class="muted">None.</p>{{end}}
+<h3>Open todos</h3>
+{{if .Upcoming.Todos}}<div class="wrap"><table>
+<tr><th>Due</th><th>Todo</th></tr>
+{{range .Upcoming.Todos}}<tr><td class="nowrap">{{with .DueOn}}{{dayPtr .}}{{else}}<span class="muted">–</span>{{end}}</td><td>{{.Title}} <span class="muted">#{{.ID}}</span></td></tr>
+{{end}}</table></div>{{else}}<p class="muted">None.</p>{{end}}
+<h3>Routines</h3>
+{{if .Upcoming.Routines}}<div class="wrap"><table>
+<tr><th>Routine</th><th>Schedule</th><th>Next run</th><th>Last run</th></tr>
+{{range .Upcoming.Routines}}<tr><td>{{.Title}} <span class="muted">#{{.ID}}</span></td><td><code>{{.Schedule}}</code></td><td class="nowrap">{{with .NextAt}}{{whenPtr .}}{{else}}<span class="muted">–</span>{{end}}</td><td class="nowrap">{{with .LastStarted}}{{whenPtr .}}: {{end}}<span class="{{if eq .LastOutcome "ok"}}ok{{else if or (eq .LastOutcome "running") (eq .LastOutcome "")}}muted{{else}}bad{{end}}">{{or .LastOutcome "never ran"}}</span></td></tr>
+{{end}}</table></div>{{else}}<p class="muted">None approved.</p>{{end}}
+</section>
+
+<h2>Activity</h2>
+<section>
+{{with .ActivityErr}}<p class="err">{{.}}</p>{{end}}
+{{if .Turns}}<div class="wrap"><table>
+<tr><th>Time</th><th>Channel</th><th>Outcome</th><th>Tools</th><th class="n">Tokens in/out</th><th class="n">Est. cost</th><th>Message</th></tr>
+{{range .Turns}}<tr>
+<td class="nowrap">{{when .Start}}</td>
+<td>{{.Channel}}</td>
+<td class="{{if .Failed}}bad{{end}}">{{.Outcome}}</td>
+<td>{{range .Rounds}}<div><code>{{join .Names ", "}}</code>{{if .Known}} <span class="muted">≈{{dur .Duration}}</span>{{end}}</div>{{end}}</td>
+<td class="n">{{tokens .Usage.Input}} / {{tokens .Usage.Output}}</td>
+<td class="n">{{usd .Cost}}{{if .Unpriced}}<span class="bad">+?</span>{{end}}</td>
+<td>{{if .Reply}}<span class="muted">↩ reply</span> {{end}}{{.Preview}}</td>
+</tr>
+{{end}}</table></div>
+<p class="note">The last {{len .Turns}} turns of the past 14 days. Tool times are the gap between the model call that asked for the tools and the next one (≈, tools of one step together). Message: the first 80 characters the user typed; replies to the bot show only the user's part.</p>
+{{else}}<p class="muted">No turns in the past 14 days.</p>{{end}}
+</section>
+
+<h2>Cost (estimate)</h2>
+<section>
+{{with .CostErr}}<p class="err">{{.}}</p>{{end}}
+<div class="wrap"><table>
+<tr><th>Day</th><th class="n">Model calls</th><th class="n">Failed</th><th class="n">Turns</th><th class="n">Per turn</th><th class="n">Chat</th><th class="n">Background</th><th class="n">Total</th></tr>
+{{range .Days}}<tr>
+<td class="nowrap">{{day .Date}}</td>
+<td class="n">{{.Calls}}</td>
+<td class="n{{if .FailedCalls}} bad{{end}}">{{.FailedCalls}}</td>
+<td class="n">{{.Turns}}</td>
+<td class="n">{{if .Turns}}{{usd .PerTurn}}{{else}}–{{end}}</td>
+<td class="n">{{usd .ChatCost}}</td>
+<td class="n">{{usd .OtherCost}}</td>
+<td class="n">{{usd .Total}}{{if .Unpriced}} <span class="bad">+{{.Unpriced}} unpriced</span>{{end}}</td>
+</tr>
+{{end}}</table></div>
+<p class="note">Estimated, not billed: nanobot's recorded token counts times the list prices configured for each model (uncached input, cache writes, cache reads and output priced separately). Background: dream, compaction and other calls without a user turn. Anthropic's invoice is the authority.</p>
+</section>
+</main>
+</body>
+</html>{{end}}

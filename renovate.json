@@ -47,7 +47,7 @@
       "matchManagers": ["gomod"],
       "matchDatasources": ["go"],
       "prBodyNotes": [
-        "Update `flake.nix`'s `vendorHash` in this PR after changing `go.mod`/`go.sum`, then run `nix build`."
+        "Update both `vendorHash` values in `flake.nix` (assistant-tools and assistant-overview) in this PR after changing `go.mod`/`go.sum`, then run `nix build .#assistant-tools .#assistant-overview`."
       ]
     },
     {
