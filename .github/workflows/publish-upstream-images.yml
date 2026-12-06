@@ -35,9 +35,9 @@ jobs:
         image:
           - name: nanobot
             repository: HKUDS/nanobot
-            # renovate: datasource=github-tags depName=HKUDS/nanobot
-            ref: 0dc8679edcc6061fbcdf3de13c7e16000e9d1b65
-            version: v0.4.2
+            # renovate: datasource=git-refs depName=https://github.com/HKUDS/nanobot branch=main
+            ref: b50f23b1312fb0522647e82a9c179a567474aced
+            version: b50f23b1312fb0522647e82a9c179a567474aced
             build-args: NANOBOT_CHANNELS=telegram
           - name: cronometer-mcp
             repository: nsc99/cronometer-api-mcp
